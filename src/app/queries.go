@@ -90,7 +90,7 @@ const (
 	// idempotency key (the price write uses the op id).
 	keyType = ":type"
 
-	// Product creation (ut-docs#7358, ADR-0230, contract 8.7). Every name below
+	// Product creation (ut-docs#7358, ADR-0232, contract 8.7). Every name below
 	// is written from memory of the Admin API 2026-10 and has only run against
 	// internal/fakeshop: README "Verify first on the dev store" lists each.
 	// productCreate takes product: ProductCreateInput! (title, descriptionHtml,

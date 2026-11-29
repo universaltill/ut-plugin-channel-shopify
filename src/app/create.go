@@ -9,7 +9,7 @@ import (
 	"github.com/universaltill/universal-till/sdk/plugin/channel"
 )
 
-// Product creation (ut-docs#7358, ADR-0230, contract 8.7): a listing.upsert
+// Product creation (ut-docs#7358, ADR-0232, contract 8.7): a listing.upsert
 // without an external id. Look before creating (our tag, then SKU, then
 // barcode), create one product as a DRAFT with its first variant, write that
 // variant's absolute values, add the other variants, set ACTIVE last when the
@@ -412,7 +412,7 @@ func listingCreate(op channel.OutboxOp) channel.Ack {
 		}
 		// The payload's tax_included is the Universal Till price basis; a create
 		// needs the shop to hold prices on the same basis (either direction), else
-		// net prices would be created as gross or the reverse (ADR-0230 8).
+		// net prices would be created as gross or the reverse (ADR-0232 8).
 		if v.TaxIncl != shop.Shop.TaxesIncluded {
 			return fail("tax_basis_mismatch", false)
 		}

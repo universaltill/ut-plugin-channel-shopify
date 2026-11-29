@@ -74,7 +74,7 @@ hand-rolled `//go:wasmimport` lines. It runs only in the ut-cloud channel host
   adapter reads the variant (and its product), pushes that one variant's price
   and acks the variant id unchanged. Price <= 0 is `invalid_price`; `tax_included: true` while the shop's prices exclude tax is `tax_basis_mismatch` (the opposite is a legitimate non-taxable variant); the rest of
   the record is ignored (logged once per ask, successes only, no PII).
-- **Create (0.9.0, ut-docs#7358, ADR-0230, contract 8.7; `create.go`; manifest `item_create: "push"`).**
+- **Create (0.9.0, ut-docs#7358, ADR-0232, contract 8.7; `create.go`; manifest `item_create: "push"`).**
   An upsert without an external id creates, in this order and no step before its
   predecessor succeeded: validate everything (no request on a bad payload), the shop
   currency, tax basis (`tax_included` is the Universal Till price basis and must equal the shop's `taxesIncluded`, either direction, else `tax_basis_mismatch`, non-retryable, before any mutation), look first (our tag `ut:<cloud_id>`, then SKU, then first barcode:

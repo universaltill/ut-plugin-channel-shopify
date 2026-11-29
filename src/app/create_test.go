@@ -16,7 +16,7 @@ import (
 	"github.com/universaltill/ut-plugin-channel-shopify/src/app"
 )
 
-// Product creation (ut-docs#7358, ADR-0230, contract 8.7). Everything runs on
+// Product creation (ut-docs#7358, ADR-0232, contract 8.7). Everything runs on
 // the fake shop: no name here is proven against a real store.
 
 const (
@@ -273,7 +273,7 @@ func TestCreateRefusesAnotherCurrencyAndTheWrongTaxBasisBeforeAnyWrite(t *testin
 	if a := e2.outbox(op)["tax-1"]; a.Error == nil || a.Error.Code != "tax_basis_mismatch" || a.Error.Retryable || e2.shop.Writes() != 0 {
 		t.Fatalf("%+v writes %d", a, e2.shop.Writes())
 	}
-	// The other direction (ut-docs#7358, ADR-0230 8): a store whose prices exclude
+	// The other direction (ut-docs#7358, ADR-0232 8): a store whose prices exclude
 	// tax must not create net prices as gross at a tax-inclusive shop.
 	e3 := newEnv(t, fakeshop.Options{})
 	op = editedCreate(t, "single", "tax-2", func(p map[string]any) { variantsOf(p)[0].(map[string]any)["tax_included"] = false })
