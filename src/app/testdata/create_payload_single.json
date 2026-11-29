@@ -3,4 +3,4 @@
   "publish_status":"draft","category_path":["Kitchen","Mugs"],
   "changed":{},
   "variants":[
-   {"cloud_id":"c0a8f3d2-2b1e-4c55-9d6e-1a2b3c4d5e6f","sku":"MUG-1","barcodes":["5012345678900"],"price_minor":800,"currency":"GBP","tax_included":false,"track_stock":true}]}}
+   {"cloud_id":"c0a8f3d2-2b1e-4c55-9d6e-1a2b3c4d5e6f","sku":"MUG-1","barcodes":["5012345678900"],"price_minor":800,"currency":"GBP","tax_included":true,"track_stock":true}]}}

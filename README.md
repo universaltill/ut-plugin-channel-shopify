@@ -172,7 +172,7 @@ connection's verified account and adds the access token.
   Only the rows of "Verify first on the dev store" marked verified have run against a real store.
 - **Create (0.9.0, ut-docs#7358, ADR-0230, contract 8.7).** A `listing.upsert` without an
   external id makes a product (`src/app/create.go`; manifest `item_create: "push"`). Everything is checked before
-  any request (title, description, SKU/barcode, price > 0 `invalid_price`, shop currency, tax basis,
+  any request (title, description, SKU/barcode, price > 0 `invalid_price`, shop currency, tax basis (`tax_included` must equal the shop's taxes-included flag, else `tax_basis_mismatch`),
   at most 3 options and 100 variants `variant_limit`, option/variant shape `invalid_payload`). Then it
   LOOKS first, read-only and compared exactly in code (trimmed, case-insensitive): our own tag
   `ut:<cloud id>` (resume), then the first variant's SKU, then its first barcode (a product that is not ours

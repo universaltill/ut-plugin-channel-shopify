@@ -410,7 +410,10 @@ func listingCreate(op channel.OutboxOp) channel.Ack {
 		if v.Currency != shop.Shop.Currency {
 			return fail("currency_mismatch", false)
 		}
-		if v.TaxIncl && !shop.Shop.TaxesIncluded {
+		// The payload's tax_included is the Universal Till price basis; a create
+		// needs the shop to hold prices on the same basis (either direction), else
+		// net prices would be created as gross or the reverse (ADR-0230 8).
+		if v.TaxIncl != shop.Shop.TaxesIncluded {
 			return fail("tax_basis_mismatch", false)
 		}
 	}

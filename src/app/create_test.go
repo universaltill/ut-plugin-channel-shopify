@@ -196,7 +196,7 @@ func TestCreateRefusesBadPayloadsBeforeAnyRequest(t *testing.T) {
 		var out []any
 		for i := 0; i < n; i++ {
 			out = append(out, map[string]any{"cloud_id": fmt.Sprintf("00000000-0000-4000-8000-%012d", i), "sku": fmt.Sprintf("S%d", i), "price_minor": 100, "currency": "GBP",
-				"tax_included": false, "option_values": []any{fmt.Sprintf("v%03d", i)}})
+				"tax_included": true, "option_values": []any{fmt.Sprintf("v%03d", i)}})
 		}
 		return out
 	}
@@ -272,6 +272,13 @@ func TestCreateRefusesAnotherCurrencyAndTheWrongTaxBasisBeforeAnyWrite(t *testin
 	op = editedCreate(t, "single", "tax-1", func(p map[string]any) { variantsOf(p)[0].(map[string]any)["tax_included"] = true })
 	if a := e2.outbox(op)["tax-1"]; a.Error == nil || a.Error.Code != "tax_basis_mismatch" || a.Error.Retryable || e2.shop.Writes() != 0 {
 		t.Fatalf("%+v writes %d", a, e2.shop.Writes())
+	}
+	// The other direction (ut-docs#7358, ADR-0230 8): a store whose prices exclude
+	// tax must not create net prices as gross at a tax-inclusive shop.
+	e3 := newEnv(t, fakeshop.Options{})
+	op = editedCreate(t, "single", "tax-2", func(p map[string]any) { variantsOf(p)[0].(map[string]any)["tax_included"] = false })
+	if a := e3.outbox(op)["tax-2"]; a.Error == nil || a.Error.Code != "tax_basis_mismatch" || a.Error.Retryable || e3.shop.Writes() != 0 || !reflect.DeepEqual(reqOps(e3), []string{"ShopCurrency"}) {
+		t.Fatalf("%+v writes %d requests %v", a, e3.shop.Writes(), reqOps(e3))
 	}
 }
 
@@ -461,7 +468,7 @@ func TestCreateOfAHundredVariantsUsesTwoBulkCallsAndStaysInTheBudget(t *testing.
 	for i := 0; i < 100; i++ {
 		vals = append(vals, fmt.Sprintf("v%03d", i))
 		vars = append(vars, map[string]any{"cloud_id": fmt.Sprintf("00000000-0000-4000-8000-%012d", i+1), "sku": fmt.Sprintf("BIG-%03d", i), "price_minor": 250,
-			"currency": "GBP", "tax_included": false, "track_stock": true, "option_values": []any{fmt.Sprintf("v%03d", i)}})
+			"currency": "GBP", "tax_included": true, "track_stock": true, "option_values": []any{fmt.Sprintf("v%03d", i)}})
 	}
 	e := newEnv(t, fakeshop.Options{})
 	op := editedCreate(t, "grouped", "big-1", func(p map[string]any) {

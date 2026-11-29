@@ -77,7 +77,7 @@ hand-rolled `//go:wasmimport` lines. It runs only in the ut-cloud channel host
 - **Create (0.9.0, ut-docs#7358, ADR-0230, contract 8.7; `create.go`; manifest `item_create: "push"`).**
   An upsert without an external id creates, in this order and no step before its
   predecessor succeeded: validate everything (no request on a bad payload), the shop
-  currency/tax basis, look first (our tag `ut:<cloud_id>`, then SKU, then first barcode:
+  currency, tax basis (`tax_included` is the Universal Till price basis and must equal the shop's `taxesIncluded`, either direction, else `tax_basis_mismatch`, non-retryable, before any mutation), look first (our tag `ut:<cloud_id>`, then SKU, then first barcode:
   read-only, exact compare in code, one match = LINK and write nothing, several / archived /
   mismatching = `ambiguous_match`), `productCreate` always as DRAFT with our tag and WITHOUT an
   Idempotency-Key, the id into the bounded `create.pending` cursor at once (cannot write = retryable,

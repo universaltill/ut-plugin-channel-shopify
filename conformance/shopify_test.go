@@ -82,7 +82,7 @@ var createWrites = map[string]bool{"ProductCreate": true, "VariantPrices": true,
 
 func createPayload(price int) json.RawMessage {
 	return json.RawMessage(`{"cloud_id":"c0a8f3d2-2b1e-4c55-9d6e-1a2b3c4d5e6f","name":"Owner published","status":"active","publish_status":"draft",` +
-		`"variants":[{"cloud_id":"c0a8f3d2-2b1e-4c55-9d6e-1a2b3c4d5e6f","sku":"OWN-1","price_minor":` + strconv.Itoa(price) + `,"currency":"GBP","tax_included":false}]}`)
+		`"variants":[{"cloud_id":"c0a8f3d2-2b1e-4c55-9d6e-1a2b3c4d5e6f","sku":"OWN-1","price_minor":` + strconv.Itoa(price) + `,"currency":"GBP","tax_included":true}]}`)
 }
 
 func opName(s conformance.Seen) string {
