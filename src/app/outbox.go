@@ -506,11 +506,12 @@ type productRead struct {
 		SKU     string `json:"sku"`
 		Barcode string `json:"barcode"`
 		Product *struct {
-			ID            string `json:"id"`
-			Description   string `json:"descriptionHtml"` // not Product.description: it glues paragraphs
-			Title         string `json:"title"`
-			Status        string `json:"status"`
-			UpdatedAt     string `json:"updatedAt"`
+			ID            string   `json:"id"`
+			Description   string   `json:"descriptionHtml"` // not Product.description: it glues paragraphs
+			Title         string   `json:"title"`
+			Status        string   `json:"status"`
+			UpdatedAt     string   `json:"updatedAt"`
+			Tags          []string `json:"tags"`
 			VariantsCount *struct {
 				Count int `json:"count"`
 			} `json:"variantsCount"`
@@ -592,7 +593,18 @@ func listingUnpublish(op channel.OutboxOp) channel.Ack {
 	if bad != nil {
 		return *bad
 	}
-	if st := wantStatus(cur, false, p.Changed["active"]); st != "" {
+	st := wantStatus(cur, false, p.Changed["active"])
+	if uuidRe.MatchString(op.CloudID) && hasTag(cur.Variant.Product.Tags, ownTag(op.CloudID)) {
+		// A product we made (our tag and the cloud's link): changed.active does
+		// not decide for it, but an unpublish still takes it off sale. One item
+		// is the whole product here, so the variant count does not matter. Only
+		// ACTIVE becomes DRAFT; ARCHIVED and DRAFT are left as they are.
+		st = ""
+		if cur.Variant.Product.Status == sActive {
+			st = sDraft
+		}
+	}
+	if st != "" {
 		ok, bad := sendProductUpdate(op, map[string]any{kProductID: cur.Variant.Product.ID, kStatus: st})
 		if bad != nil {
 			return *bad
@@ -629,16 +641,16 @@ func listingUnpublish(op channel.OutboxOp) channel.Ack {
 // variant id): the cloud stores it on the listing.
 func listingUpsert(op channel.OutboxOp) channel.Ack {
 	if op.ExternalID == "" {
-		hostLog(channel.LevelWarn, "listing.create_not_supported", nil)
-		return fail("create_not_supported", false)
+		return listingCreate(op) // ut-docs#7358: a create (create.go)
 	}
 	var p struct {
-		Name         string                  `json:"name"`
-		Description  string                  `json:"description"`
-		Status       string                  `json:"status"`
-		CategoryPath []string                `json:"category_path"`
-		Changed      map[string]changedField `json:"changed"` // nil = absent (or null)
-		Variants     []struct {
+		PublishStatus string                  `json:"publish_status"`
+		Name          string                  `json:"name"`
+		Description   string                  `json:"description"`
+		Status        string                  `json:"status"`
+		CategoryPath  []string                `json:"category_path"`
+		Changed       map[string]changedField `json:"changed"` // nil = absent (or null)
+		Variants      []struct {
 			ExternalID string   `json:"external_id"`
 			SKU        string   `json:"sku"`
 			Barcodes   []string `json:"barcodes"`
@@ -658,6 +670,14 @@ func listingUpsert(op channel.OutboxOp) channel.Ack {
 	if want.PriceMinor > 999_999_999_999 {
 		return fail("invalid_payload", false)
 	}
+	// publish_status (ut-docs#7358): only for a product we made (it carries OUR
+	// tag), any variant count, handled before the empty-changed early return.
+	switch p.PublishStatus {
+	case "", psDraft, psActive:
+	default:
+		return fail("invalid_payload", false)
+	}
+	pushPubStatus := p.PublishStatus != ""
 	legacy := p.Changed == nil // an older cloud: price only
 	chPrice, pushPrice := p.Changed["price"]
 	if legacy {
@@ -694,7 +714,7 @@ func listingUpsert(op channel.OutboxOp) channel.Ack {
 	if n := len(p.CategoryPath); n > 0 {
 		wantType = categoryName(p.CategoryPath[n-1])
 	}
-	if !pushPrice && !pushName && !pushActive && !pushDesc && !pushSKU && !pushBar {
+	if !pushPrice && !pushName && !pushActive && !pushDesc && !pushSKU && !pushBar && !pushPubStatus {
 		logFieldsIgnored(op)
 		return channel.Ack{ExternalID: op.ExternalID} // nothing of ours changed (an empty changed): no request
 	}
@@ -725,6 +745,7 @@ func listingUpsert(op channel.OutboxOp) channel.Ack {
 		return *bad
 	}
 	pr := cur.Variant.Product
+	tagged := uuidRe.MatchString(op.CloudID) && hasTag(pr.Tags, ownTag(op.CloudID))
 	// Written ONLY to a product that has no category at all in Shopify (no type,
 	// no standard category, no collection): the cloud sends category_path
 	// whenever the item's category differs from the link baseline, and category_path
@@ -794,7 +815,14 @@ func listingUpsert(op channel.OutboxOp) channel.Ack {
 		}
 	}
 	writeVariant := len(vin) > 1
-	if pushActive && p.Status != "" {
+	switch {
+	case pushPubStatus:
+		// Only a product with our tag and our link moves, whatever its variant
+		// count; ARCHIVED never. changed.active is not used for it.
+		if want := map[string]string{psDraft: sDraft, psActive: sActive}[p.PublishStatus]; tagged && pr.Status != sArchived && pr.Status != want {
+			in[kStatus] = want
+		}
+	case pushActive && p.Status != "" && !tagged: // a product we made is moved by publish_status only
 		if st := wantStatus(cur, p.Status == "active", chActive); st != "" {
 			in[kStatus] = st
 		}

@@ -52,8 +52,9 @@ if not am or am.group(1) != acct: errs.append("src/app/api.go accountRe must be 
 cap = c.get("capabilities") or {}
 # items MUST be "both": the cloud's catalogue sweep queues listing.upsert only for push/both (ut-cloud channelsync
 # SweepOutbound), so with "pull" the variant-price push the adapter does implement (ADR-0169 criterion 6) is never queued.
-# The adapter pushes the price of an EXISTING product only: it ignores other fields (listing.fields_ignored) and refuses a
-# create with create_not_supported (ut-docs#4774 adds creation). Pinned in src/app TestCreateUpsertIsRefused*.
+# Since 0.9.0 (ut-docs#7358, ADR-0230) the adapter also CREATES products (item_create "push", src/app/create.go): look first by
+# tag/SKU/barcode, create as DRAFT, never delete. Pinned in src/app create_test.go.
+if cap.get("item_create") != "push": errs.append("capabilities.item_create must be 'push': the adapter creates products from 0.9.0 (ut-docs#7358); without it the cloud refuses every create")
 if cap.get("items") != "both": errs.append("capabilities.items must be 'both': the cloud queues price edits only for push/both (the adapter refuses creates, ignores other fields)")
 # push_fields MUST be exactly ["price","name","description","sku","barcodes"] (owner requirements 2026-11-20 and 2026-11-23,
 # ut-docs#5014 / #6843, ADR-0202 + its 2026-11-23 amendment): every synced field syncs both ways, the later change wins.

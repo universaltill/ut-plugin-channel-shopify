@@ -34,7 +34,7 @@ func TestManifest080DeclaresProductTopicsAndPullImagesAndKeepsScopes(t *testing.
 	if err := json.Unmarshal(raw, &m); err != nil {
 		t.Fatal(err)
 	}
-	if m.Version != "0.8.1" {
+	if m.Version != "0.9.0" {
 		t.Errorf("version %s", m.Version)
 	}
 	if !reflect.DeepEqual(m.Permissions, []string{"net:{account}"}) {
@@ -53,6 +53,10 @@ func TestManifest080DeclaresProductTopicsAndPullImagesAndKeepsScopes(t *testing.
 		if !topics[tp] {
 			t.Errorf("topic %s missing", tp)
 		}
+	}
+	// ut-docs#7358: 0.9.0 creates products; items stays both.
+	if m.Channel.Capabilities["item_create"] != "push" || m.Channel.Capabilities["items"] != "both" {
+		t.Errorf("capabilities %v: want item_create push and items both", m.Channel.Capabilities)
 	}
 	if m.Channel.Capabilities["images"] != "pull" {
 		t.Errorf("capabilities.images = %q, want pull (inbound only)", m.Channel.Capabilities["images"])

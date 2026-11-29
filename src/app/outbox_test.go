@@ -428,9 +428,9 @@ func TestUpsertWithOtherFieldsPushesThePriceAndCountsIgnoredFields(t *testing.T)
 	}
 }
 
-// A create (no external id) is refused for good and sends nothing: the adapter
-// cannot create products (ut-docs#4774).
-func TestCreateUpsertIsRefusedNonRetryablyAndSendsNothing(t *testing.T) {
+// A create with a body that is not a product (ut-docs#7358: creates are done
+// since 0.9.0) is refused for good and sends nothing.
+func TestMalformedCreateIsInvalidPayloadAndSendsNothing(t *testing.T) {
 	e := newEnv(t, fakeshop.Options{})
 	for i, body := range []string{
 		`{"name":"New thing","variants":[{"external_id":"","price_minor":100,"currency":"GBP"}]}`,
@@ -438,7 +438,7 @@ func TestCreateUpsertIsRefusedNonRetryablyAndSendsNothing(t *testing.T) {
 	} {
 		id := fmt.Sprintf("c-%d", i)
 		a := e.outbox(channel.OutboxOp{ID: id, Kind: channel.OpListingUpsert, ExternalID: "", Payload: json.RawMessage(body)})[id]
-		if a.Error == nil || a.Error.Code != "create_not_supported" || a.Error.Retryable {
+		if a.Error == nil || a.Error.Code != "invalid_payload" || a.Error.Retryable {
 			t.Errorf("case %d: %+v", i, a)
 		}
 	}

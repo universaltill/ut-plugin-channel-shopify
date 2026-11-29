@@ -185,7 +185,7 @@ func (s *Shop) dispatch(req gqlRequest) (any, string) {
 				return obj{"productVariant": obj{"id": v.ID, "product": nil, "price": v.Price}}, ""
 			}
 			return obj{"productVariant": obj{"id": v.ID, "sku": v.SKU, "barcode": nullIfEmpty(v.Barcode), "product": obj{"id": pr.ID, "description": pr.Desc, "descriptionHtml": htmlOf(*pr), "title": pr.Title, "status": pr.Status, "updatedAt": pr.UpdatedAt, "variantsCount": obj{"count": len(pr.Variants)},
-				"productType": pr.ProductType, "category": taxonomyJSON(*pr), "collections": collectionsJSON(*pr)}, "price": v.Price}}, ""
+				"productType": pr.ProductType, "category": taxonomyJSON(*pr), "collections": collectionsJSON(*pr), "tags": tagsJSON(*pr)}, "price": v.Price}}, ""
 		}
 		return obj{"productVariant": nil}, ""
 	case "ProductType":
@@ -200,6 +200,16 @@ func (s *Shop) dispatch(req gqlRequest) (any, string) {
 		return s.opMetafieldsSet(req), ""
 	case "VariantPrices":
 		return s.opPrices(req), ""
+	case "FindByTag":
+		return s.opFindByTag(req), ""
+	case "FindVariants":
+		return s.opFindVariants(req), ""
+	case "ProductVariants":
+		return s.opProductVariants(req), ""
+	case "ProductCreate":
+		return s.opProductCreate(req), ""
+	case "VariantsBulkCreate":
+		return s.opVariantsBulkCreate(req), ""
 	case "FulfilmentOrders":
 		for _, o := range s.orders {
 			if o.ID == s.str(req, "id") {
@@ -282,7 +292,7 @@ func (s *Shop) opProducts(req gqlRequest) obj {
 			id = "gid://shopify/Product/../../admin"
 		}
 		nodes = append(nodes, obj{"id": id, "title": title, "description": p.Desc, "descriptionHtml": htmlOf(p), "status": p.Status, "updatedAt": p.UpdatedAt,
-			"productType": p.ProductType, "category": taxonomyJSON(p), "collections": collectionsJSON(p), "featuredMedia": featuredJSON(p),
+			"productType": p.ProductType, "category": taxonomyJSON(p), "collections": collectionsJSON(p), "featuredMedia": featuredJSON(p), "tags": tagsJSON(p),
 			"variants": s.variantPage(p, s.num(req, "vfirst", 50), "")})
 	}
 	return obj{"shop": shop, "products": obj{"pageInfo": pi(more, ec), "nodes": nodes}}
@@ -517,7 +527,10 @@ func (s *Shop) opPrices(req gqlRequest) obj {
 	var in []struct {
 		ID, Price string
 		Barcode   *string
-		Inventory *struct{ SKU *string } `json:"inventoryItem"`
+		Inventory *struct {
+			SKU     *string
+			Tracked *bool
+		} `json:"inventoryItem"`
 	}
 	s.vars(req, "variants", &in)
 	var p *product
@@ -552,6 +565,9 @@ func (s *Shop) opPrices(req gqlRequest) obj {
 				if x.Inventory != nil && x.Inventory.SKU != nil {
 					p.Variants[i].SKU = *x.Inventory.SKU
 					s.acts["sku:"+x.ID]++
+				}
+				if x.Inventory != nil && x.Inventory.Tracked != nil {
+					p.Variants[i].Tracked = *x.Inventory.Tracked
 				}
 			}
 		}

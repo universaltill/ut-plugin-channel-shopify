@@ -73,10 +73,22 @@ hand-rolled `//go:wasmimport` lines. It runs only in the ut-cloud channel host
   The op's external id is the Shopify VARIANT id (the cloud's listing id): the
   adapter reads the variant (and its product), pushes that one variant's price
   and acks the variant id unchanged. Price <= 0 is `invalid_price`; `tax_included: true` while the shop's prices exclude tax is `tax_basis_mismatch` (the opposite is a legitimate non-taxable variant); the rest of
-  the record is ignored (logged once per ask, successes only, no PII); an upsert
-  without an external id is a create: refused non-retryably with
-  `create_not_supported`, nothing sent. Never add item creation here without
-  ut-docs#4774.
+  the record is ignored (logged once per ask, successes only, no PII).
+- **Create (0.9.0, ut-docs#7358, ADR-0230, contract 8.7; `create.go`; manifest `item_create: "push"`).**
+  An upsert without an external id creates, in this order and no step before its
+  predecessor succeeded: validate everything (no request on a bad payload), the shop
+  currency/tax basis, look first (our tag `ut:<cloud_id>`, then SKU, then first barcode:
+  read-only, exact compare in code, one match = LINK and write nothing, several / archived /
+  mismatching = `ambiguous_match`), `productCreate` always as DRAFT with our tag and WITHOUT an
+  Idempotency-Key, the id into the bounded `create.pending` cursor at once (cannot write = retryable,
+  never success without a durable id), re-write the first variant's absolute values on every resume,
+  `productVariantsBulkCreate` for the rest, `productUpdate` to ACTIVE last, ack from a final read.
+  Search terms are variables, escaped in ONE helper (`searchTerm`). Never delete, never archive;
+  a failure after the product exists leaves the draft. A product carrying our tag is made
+  ACTIVE only through the payload's `publish_status`, never through `changed.active`; a
+  `listing.unpublish` sets it to DRAFT (any variant count, never ARCHIVED) so "Unpublish" in my. takes it off sale.
+  Never add a field, mutation or scope to a create without the README row first
+  (`productCreate`, `productVariantsBulkCreate` are the two allowed create mutations in `security_test.go`).
 - **Records are deterministic** (`external_version` = Shopify's `updatedAt`) so
   the host's idempotency gives "zero changes" on a second run. No clocks.
 - **The orders record is the SDK's `channel.Order`**, which carries the

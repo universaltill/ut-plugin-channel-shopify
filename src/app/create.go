@@ -1,0 +1,765 @@
+package app
+
+import (
+	"encoding/json"
+	"regexp"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/universaltill/universal-till/sdk/plugin/channel"
+)
+
+// Product creation (ut-docs#7358, ADR-0230, contract 8.7): a listing.upsert
+// without an external id. Look before creating (our tag, then SKU, then
+// barcode), create one product as a DRAFT with its first variant, write that
+// variant's absolute values, add the other variants, set ACTIVE last when the
+// owner asked for it, and ack the first variant. Nothing is ever deleted: a
+// failure after the product exists leaves it as a draft for the next attempt
+// (which finds it by cursor or tag) and for the owner.
+
+const (
+	curPending = "create.pending"
+	// maxPending bounds the cursor entries (oldest dropped); maxPendingBytes
+	// keeps the whole value small next to the import cursors.
+	maxPending      = 50
+	maxPendingBytes = 8 << 10
+	// bulkChunk is how many variants one productVariantsBulkCreate carries.
+	bulkChunk = 50
+	// skuChunk is how many SKUs one search ORs together.
+	skuChunk    = 20
+	maxFindPage = 2 // pages of findPage variants a search may read
+	findPage    = 50
+	maxNameRune = 255
+	psDraft     = "draft"
+	psActive    = "active"
+)
+
+var uuidRe = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
+
+type createOption struct {
+	Name   string   `json:"name"`
+	Values []string `json:"values"`
+}
+
+type createVariant struct {
+	CloudID      string   `json:"cloud_id"`
+	SKU          string   `json:"sku"`
+	Barcodes     []string `json:"barcodes"`
+	PriceMinor   int64    `json:"price_minor"`
+	Currency     string   `json:"currency"`
+	TaxIncl      bool     `json:"tax_included"`
+	TrackStock   *bool    `json:"track_stock"`
+	OptionVals   []string `json:"option_values"`
+	sku, barcode string   // trimmed, validated
+}
+
+type createPayload struct {
+	CloudID       string          `json:"cloud_id"`
+	Name          string          `json:"name"`
+	Description   string          `json:"description"`
+	PublishStatus string          `json:"publish_status"`
+	CategoryPath  []string        `json:"category_path"`
+	Options       []createOption  `json:"options"`
+	Variants      []createVariant `json:"variants"`
+}
+
+func (v createVariant) tracked() bool { return v.TrackStock == nil || *v.TrackStock }
+
+// ownTag is the marker tag of an item.
+func ownTag(cloudID string) string { return tagPrefix + strings.ToLower(cloudID) }
+
+// tagCloudID reads the cloud id out of a tag ut:<uuid>; "" when it is not one.
+func tagCloudID(tag string) string {
+	id, ok := strings.CutPrefix(tag, tagPrefix)
+	if !ok || !uuidRe.MatchString(id) {
+		return ""
+	}
+	return strings.ToLower(id)
+}
+
+func hasTag(tags []string, want string) bool {
+	for _, t := range tags {
+		if strings.EqualFold(t, want) {
+			return true
+		}
+	}
+	return false
+}
+
+// searchTerm builds one term of a Shopify search query: field:"value" with
+// backslash and double quote escaped. The result still travels as a VARIABLE.
+// A value with a control character is refused (never searched, never written).
+func searchTerm(field, v string) (string, bool) {
+	if v == "" || !utf8.ValidString(v) {
+		return "", false
+	}
+	var b strings.Builder
+	b.WriteString(field + `:"`)
+	for _, r := range v {
+		switch {
+		case r < 0x20 || r == 0x7f:
+			return "", false
+		case r == '\\' || r == '"':
+			b.WriteByte('\\')
+		}
+		b.WriteRune(r)
+	}
+	b.WriteByte('"')
+	return b.String(), true
+}
+
+// codeOK is a SKU or barcode to write and search: valid, no control character.
+func codeOK(s string) (string, bool) {
+	t, ok := validCode(s)
+	if !ok {
+		return "", false
+	}
+	if t != "" {
+		if _, ok := searchTerm(sSKU, t); !ok {
+			return "", false
+		}
+	}
+	return t, true
+}
+
+func foldKey(parts ...string) string {
+	return strings.ToLower(strings.Join(parts, "\x00"))
+}
+
+// validateCreate checks every rule before any request (contract 8.7). It returns
+// the ack code, or "" when the payload is fine.
+func validateCreate(op channel.OutboxOp, p *createPayload) string {
+	if !uuidRe.MatchString(p.CloudID) || (op.CloudID != "" && !strings.EqualFold(op.CloudID, p.CloudID)) {
+		return "invalid_payload"
+	}
+	switch p.PublishStatus {
+	case "", psDraft, psActive:
+	default:
+		return "invalid_payload"
+	}
+	if len(p.Options) > maxOptions || len(p.Variants) > maxVariants {
+		return "variant_limit"
+	}
+	if len(p.Variants) == 0 {
+		return "invalid_payload"
+	}
+	if _, ok := validTitle(p.Name); !ok || utf8.RuneCountInString(NormalizeText(p.Description)) > maxDescRunes {
+		return "invalid_payload"
+	}
+	seenOpt := map[string]bool{}
+	optVals := make([]map[string]bool, len(p.Options))
+	for i, o := range p.Options {
+		n := strings.TrimSpace(o.Name)
+		if n == "" || utf8.RuneCountInString(n) > maxNameRune || !utf8.ValidString(n) || seenOpt[strings.ToLower(n)] || len(o.Values) == 0 || len(o.Values) > maxVariants {
+			return "invalid_payload"
+		}
+		seenOpt[strings.ToLower(n)] = true
+		optVals[i] = map[string]bool{}
+		for _, v := range o.Values {
+			tv := strings.TrimSpace(v)
+			if tv == "" || tv != v || utf8.RuneCountInString(v) > maxNameRune || !utf8.ValidString(v) || optVals[i][strings.ToLower(v)] {
+				return "invalid_payload"
+			}
+			optVals[i][strings.ToLower(v)] = true
+		}
+	}
+	grouped := len(p.Options) > 0
+	if !grouped && len(p.Variants) != 1 {
+		return "invalid_payload"
+	}
+	combos := map[string]bool{}
+	for i := range p.Variants {
+		v := &p.Variants[i]
+		if len(v.OptionVals) != len(p.Options) {
+			return "invalid_payload"
+		}
+		for j, ov := range v.OptionVals {
+			if !optVals[j][strings.ToLower(ov)] {
+				return "invalid_payload"
+			}
+		}
+		k := foldKey(v.OptionVals...)
+		if combos[k] {
+			return "invalid_payload"
+		}
+		combos[k] = true
+		if !grouped && !strings.EqualFold(v.CloudID, p.CloudID) {
+			return "invalid_payload"
+		}
+		if !uuidRe.MatchString(v.CloudID) {
+			return "invalid_payload"
+		}
+		if v.PriceMinor <= 0 {
+			return "invalid_price"
+		}
+		if v.PriceMinor > 999_999_999_999 || !curRe.MatchString(v.Currency) {
+			return "invalid_payload"
+		}
+		var ok bool
+		if v.sku, ok = codeOK(v.SKU); !ok {
+			return "invalid_payload"
+		}
+		if len(v.Barcodes) > 0 {
+			if i > 0 {
+				return "invalid_payload" // barcodes are item-level: only the first variant has them
+			}
+			if v.barcode, ok = codeOK(v.Barcodes[0]); !ok {
+				return "invalid_payload"
+			}
+		}
+	}
+	return ""
+}
+
+// ---- the bounded cursor of creates in flight ------------------------------
+
+type pendingEntry struct {
+	Op string `json:"op"`
+	V  string `json:"v"`
+}
+
+// pendingAdd records op -> the first variant's gid, newest last, at most
+// maxPending entries and maxPendingBytes. An entry whose id is not a variant gid
+// is not stored.
+func pendingAdd(list []byte, op, variant string) []byte {
+	es := []pendingEntry{}
+	_ = json.Unmarshal(list, &es)
+	if es == nil {
+		es = []pendingEntry{}
+	}
+	if !okGID(tVariant, variant) || !opIDRe.MatchString(op) {
+		out, _ := json.Marshal(es)
+		return out
+	}
+	kept := es[:0]
+	for _, e := range es {
+		if e.Op != op && okGID(tVariant, e.V) && opIDRe.MatchString(e.Op) {
+			kept = append(kept, e)
+		}
+	}
+	es = append(kept, pendingEntry{op, variant})
+	if len(es) > maxPending {
+		es = es[len(es)-maxPending:]
+	}
+	for {
+		out, _ := json.Marshal(es)
+		if len(out) <= maxPendingBytes || len(es) <= 1 {
+			return out
+		}
+		es = es[1:]
+	}
+}
+
+func pendingFind(list []byte, op string) (string, bool) {
+	var es []pendingEntry
+	if json.Unmarshal(list, &es) != nil {
+		return "", false
+	}
+	for _, e := range es {
+		if e.Op == op && okGID(tVariant, e.V) {
+			return e.V, true
+		}
+	}
+	return "", false
+}
+
+func pendingRead(op string) (string, bool) {
+	spent.host++
+	b, err := channel.CursorGet(curPending)
+	if err != nil {
+		return "", false
+	}
+	return pendingFind(b, op)
+}
+
+func pendingWrite(op, variant string) error {
+	spent.host++
+	old, _ := channel.CursorGet(curPending)
+	return cursorSet(curPending, pendingAdd(old, op, variant))
+}
+
+// ---- reads -----------------------------------------------------------------
+
+type foundVariant struct {
+	ID      string `json:"id"`
+	SKU     string `json:"sku"`
+	Barcode string `json:"barcode"`
+	Product *struct {
+		ID        string   `json:"id"`
+		Status    string   `json:"status"`
+		UpdatedAt string   `json:"updatedAt"`
+		Tags      []string `json:"tags"`
+	} `json:"product"`
+}
+
+// findExact searches variants by one term and returns the DISTINCT variants whose
+// field equals want (trimmed, case-insensitive): the channel's ranking is never
+// trusted. more is true when the result list is longer than two pages.
+func findExact(field, want string) (hits []foundVariant, tooMany bool, err error) {
+	return findAny(field, []string{want})
+}
+
+func findAny(field string, wants []string) (hits []foundVariant, tooMany bool, err error) {
+	var terms []string
+	for _, w := range wants {
+		t, ok := searchTerm(field, w)
+		if !ok {
+			continue
+		}
+		terms = append(terms, t)
+	}
+	if len(terms) == 0 {
+		return nil, false, nil
+	}
+	q := strings.Join(terms, " OR ")
+	after := ""
+	for page := 0; ; page++ {
+		var d struct {
+			Variants struct {
+				PageInfo pageInfoT      `json:"pageInfo"`
+				Nodes    []foundVariant `json:"nodes"`
+			} `json:"productVariants"`
+		}
+		vars := map[string]any{"q": q, "first": findPage}
+		if after != "" {
+			vars["after"] = after
+		}
+		if err := run(qFindVariants, vars, "", &d); err != nil {
+			return nil, false, err
+		}
+		for _, n := range d.Variants.Nodes {
+			have := n.SKU
+			if field == sBarcode {
+				have = n.Barcode
+			}
+			for _, w := range wants {
+				if w != "" && strings.EqualFold(strings.TrimSpace(have), w) && n.Product != nil && okGID(tVariant, n.ID) && okGID(tProduct, n.Product.ID) {
+					hits = append(hits, n)
+					break
+				}
+			}
+		}
+		if !d.Variants.PageInfo.HasNextPage {
+			return hits, false, nil
+		}
+		if page+1 >= maxFindPage || !cursorRe.MatchString(d.Variants.PageInfo.EndCursor) {
+			return hits, true, nil
+		}
+		after = d.Variants.PageInfo.EndCursor
+	}
+}
+
+type productState struct {
+	ID        string   `json:"id"`
+	UpdatedAt string   `json:"updatedAt"`
+	Status    string   `json:"status"`
+	Tags      []string `json:"tags"`
+	Variants  struct {
+		Nodes []struct {
+			ID              string `json:"id"`
+			SKU             string `json:"sku"`
+			Barcode         string `json:"barcode"`
+			SelectedOptions []struct {
+				Name  string `json:"name"`
+				Value string `json:"value"`
+			} `json:"selectedOptions"`
+		} `json:"nodes"`
+	} `json:"variants"`
+}
+
+// readProduct reads a product's state; nil with no error means it is gone.
+func readProduct(id string) (*productState, error) {
+	var d struct {
+		Node *productState `json:"node"`
+	}
+	if err := run(qProductVariants, map[string]any{"id": id}, "", &d); err != nil {
+		return nil, err
+	}
+	if d.Node == nil || d.Node.ID != id || len(d.Node.Variants.Nodes) == 0 || !okGID(tVariant, d.Node.Variants.Nodes[0].ID) {
+		return nil, nil
+	}
+	return d.Node, nil
+}
+
+// ---- the create ------------------------------------------------------------
+
+// ours is one product the create resumes.
+type ours struct {
+	productID string
+	variant0  string
+	// fresh: this attempt just made the product (a draft with the first
+	// variant only), so there is nothing to read before the writes.
+	fresh bool
+}
+
+func listingCreate(op channel.OutboxOp) channel.Ack {
+	var p createPayload
+	if json.Unmarshal(op.Payload, &p) != nil {
+		return fail("invalid_payload", false)
+	}
+	if code := validateCreate(op, &p); code != "" {
+		return fail(code, false)
+	}
+	var shop struct {
+		Shop shopInfo `json:"shop"`
+	}
+	if err := run(qShopCurrency, nil, "", &shop); err != nil {
+		return failFor(err)
+	}
+	for _, v := range p.Variants {
+		if v.Currency != shop.Shop.Currency {
+			return fail("currency_mismatch", false)
+		}
+		if v.TaxIncl && !shop.Shop.TaxesIncluded {
+			return fail("tax_basis_mismatch", false)
+		}
+	}
+	tag := ownTag(p.CloudID)
+
+	var mine *ours
+	// Resume 1: the cursor knows the first variant of an earlier attempt.
+	if gid, ok := pendingRead(op.ID); ok {
+		cur, bad := readVariant(gid)
+		switch {
+		case bad == nil && hasTag(cur.Variant.Product.Tags, tag):
+			mine = &ours{productID: cur.Variant.Product.ID, variant0: gid}
+		case bad != nil && bad.Error != nil && bad.Error.Retryable:
+			return *bad
+		}
+	}
+	// Resume 2 / link: look before creating.
+	if mine == nil {
+		m, linked, bad := lookupExisting(p, tag)
+		if bad != nil {
+			return *bad
+		}
+		if linked != nil {
+			return *linked
+		}
+		mine = m
+	}
+	if mine == nil {
+		m, bad := createProduct(op, p, tag)
+		if bad != nil {
+			return *bad
+		}
+		mine = m
+	}
+	return finishCreate(op, p, mine)
+}
+
+// lookupExisting is steps 4 of the design: our tag, then SKU, then barcode.
+// It returns our own product to resume, or an ack that links a foreign one, or
+// an ack that refuses; all three nil means "nothing found: create".
+func lookupExisting(p createPayload, tag string) (m *ours, link *channel.Ack, bad *channel.Ack) {
+	refuse := func(code string, retry bool) (*ours, *channel.Ack, *channel.Ack) {
+		a := fail(code, retry)
+		return nil, nil, &a
+	}
+	if t, ok := searchTerm(sTag, tag); ok {
+		var d struct {
+			Products struct {
+				Nodes []struct {
+					ID     string   `json:"id"`
+					Status string   `json:"status"`
+					Tags   []string `json:"tags"`
+				} `json:"nodes"`
+			} `json:"products"`
+		}
+		if err := run(qFindByTag, map[string]any{"q": t}, "", &d); err != nil {
+			a := failFor(err)
+			return nil, nil, &a
+		}
+		var tagged []string
+		archived := false
+		for _, n := range d.Products.Nodes {
+			if okGID(tProduct, n.ID) && hasTag(n.Tags, tag) {
+				tagged = append(tagged, n.ID)
+				archived = archived || n.Status == sArchived
+			}
+		}
+		switch {
+		case len(tagged) > 1 || (len(tagged) == 1 && archived):
+			return refuse("ambiguous_match", false)
+		case len(tagged) == 1:
+			st, err := readProduct(tagged[0])
+			if err != nil {
+				a := failFor(err)
+				return nil, nil, &a
+			}
+			if st == nil {
+				return refuse("ambiguous_match", false)
+			}
+			return &ours{productID: tagged[0], variant0: st.Variants.Nodes[0].ID}, nil, nil
+		}
+	}
+	first := p.Variants[0]
+	distinct := map[string]foundVariant{}
+	note := func(hits []foundVariant) *channel.Ack {
+		for _, h := range hits {
+			if h.Product.Status == sArchived {
+				a := fail("ambiguous_match", false)
+				return &a
+			}
+			distinct[h.ID] = h
+		}
+		return nil
+	}
+	var byKey [2]map[string]bool
+	for i, f := range []struct{ field, want string }{{sSKU, first.sku}, {sBarcode, first.barcode}} {
+		if f.want == "" {
+			continue
+		}
+		hits, tooMany, err := findExact(f.field, f.want)
+		if err != nil {
+			a := failFor(err)
+			return nil, nil, &a
+		}
+		if tooMany {
+			return refuse("ambiguous_match", false)
+		}
+		byKey[i] = map[string]bool{}
+		for _, h := range hits {
+			byKey[i][h.ID] = true
+			if h.Product != nil && hasTag(h.Product.Tags, tag) { // our own product, not yet in the tag index
+				return &ours{productID: h.Product.ID, variant0: h.ID}, nil, nil
+			}
+		}
+		if a := note(hits); a != nil {
+			return nil, nil, a
+		}
+		if len(byKey[i]) > 1 {
+			return refuse("ambiguous_match", false)
+		}
+	}
+	if len(distinct) > 1 {
+		return refuse("ambiguous_match", false)
+	}
+	if len(p.Variants) > 1 {
+		var others []string
+		for _, v := range p.Variants[1:] {
+			if v.sku != "" {
+				others = append(others, v.sku)
+			}
+		}
+		for i := 0; i < len(others); i += skuChunk {
+			end := min(i+skuChunk, len(others))
+			hits, tooMany, err := findAny(sSKU, others[i:end])
+			if err != nil {
+				a := failFor(err)
+				return nil, nil, &a
+			}
+			if tooMany || len(hits) > 0 {
+				return refuse("ambiguous_match", false)
+			}
+		}
+	}
+	for _, h := range distinct {
+		a := channel.Ack{ExternalID: h.ID}
+		if timeRe.MatchString(h.Product.UpdatedAt) {
+			a.ExternalVersion = h.Product.UpdatedAt
+		}
+		return nil, &a, nil
+	}
+	return nil, nil, nil
+}
+
+func createProduct(op channel.OutboxOp, p createPayload, tag string) (*ours, *channel.Ack) {
+	first := p.Variants[0]
+	in := map[string]any{
+		kTitle:  strings.TrimSpace(p.Name),
+		kStatus: sDraft,
+		kTags:   []string{tag},
+	}
+	if d := descriptionHTML(strings.ToValidUTF8(p.Description, "")); d != "" {
+		in[kDescriptionHTML] = d
+	}
+	if n := len(p.CategoryPath); n > 0 {
+		if c := categoryName(p.CategoryPath[n-1]); c != "" {
+			in[kProductType] = c
+		}
+	}
+	if len(p.Options) > 0 {
+		var opts []map[string]any
+		for i, o := range p.Options {
+			opts = append(opts, map[string]any{kOptionName: strings.TrimSpace(o.Name), kOptionValues: []map[string]any{{kOptionName: first.OptionVals[i]}}})
+		}
+		in[kProductOptions] = opts
+	}
+	var r struct {
+		Create *struct {
+			Product *struct {
+				ID       string `json:"id"`
+				Variants struct {
+					Nodes []struct {
+						ID string `json:"id"`
+					} `json:"nodes"`
+				} `json:"variants"`
+			} `json:"product"`
+			Errors []json.RawMessage `json:"userErrors"`
+		} `json:"productCreate"`
+	}
+	// No Idempotency-Key: the mutation is NOT safe to repeat blindly.
+	if err := run(qProductCreate, map[string]any{"product": in}, "", &r); err != nil {
+		a := failFor(err)
+		return nil, &a
+	}
+	if r.Create == nil || len(r.Create.Errors) > 0 {
+		hostLog(channel.LevelWarn, "listing.create_rejected", nil)
+		a := fail("rejected_by_channel", false)
+		return nil, &a
+	}
+	if r.Create.Product == nil || !okGID(tProduct, r.Create.Product.ID) || len(r.Create.Product.Variants.Nodes) != 1 || !okGID(tVariant, r.Create.Product.Variants.Nodes[0].ID) {
+		// The product may exist: a retry finds it by tag. Never an ack without ids.
+		a := fail("channel_error", true)
+		return nil, &a
+	}
+	m := &ours{productID: r.Create.Product.ID, variant0: r.Create.Product.Variants.Nodes[0].ID, fresh: true}
+	if err := pendingWrite(op.ID, m.variant0); err != nil {
+		logErr("create.cursor_failed", err)
+		a := fail("channel_error", true)
+		return nil, &a
+	}
+	return m, nil
+}
+
+// finishCreate re-writes the first variant's absolute values (a resume must not
+// trust an earlier half), adds the other variants, activates when asked, and acks
+// from a final read.
+func finishCreate(op channel.OutboxOp, p createPayload, m *ours) channel.Ack {
+	first := p.Variants[0]
+	vin := map[string]any{
+		"id":           m.variant0,
+		kPrice:         formatMoney(first.PriceMinor, first.Currency),
+		kInventoryItem: map[string]any{kTracked: first.tracked()},
+	}
+	if first.sku != "" {
+		vin[kInventoryItem] = map[string]any{kSKU: first.sku, kTracked: first.tracked()}
+	}
+	if first.barcode != "" {
+		vin[kBarcode] = first.barcode
+	}
+	var w struct {
+		Update struct {
+			Errors []userError `json:"userErrors"`
+		} `json:"productVariantsBulkUpdate"`
+	}
+	if err := run(qVariantPrices, map[string]any{"productId": m.productID, "variants": []map[string]any{vin}}, op.ID, &w); err != nil {
+		return failFor(err)
+	}
+	if code := userErrCode(w.Update.Errors); code != "" {
+		return fail("rejected_by_channel", false)
+	}
+	st := freshState(p, m)
+	if !m.fresh {
+		var err error
+		if st, err = readProduct(m.productID); err != nil {
+			return failFor(err)
+		}
+		if st == nil {
+			return fail("channel_error", true)
+		}
+	}
+	if len(p.Variants) > 1 {
+		if ack := ensureVariants(p, m, st); ack != nil {
+			return *ack
+		}
+	}
+	if p.PublishStatus == psActive && st.Status != sActive && st.Status != sArchived {
+		ok, bad := sendProductUpdate(op, map[string]any{kProductID: m.productID, kStatus: sActive})
+		if bad != nil {
+			return *bad
+		}
+		if !ok {
+			hostLog(channel.LevelWarn, "listing.product_update_rejected", nil)
+			return fail("rejected_by_channel", false)
+		}
+	}
+	fin, err := readProduct(m.productID)
+	if err != nil {
+		return failFor(err)
+	}
+	if fin == nil || !okGID(tVariant, fin.Variants.Nodes[0].ID) {
+		return fail("channel_error", true)
+	}
+	a := channel.Ack{ExternalID: fin.Variants.Nodes[0].ID}
+	if timeRe.MatchString(fin.UpdatedAt) {
+		a.ExternalVersion = fin.UpdatedAt
+	}
+	return a
+}
+
+// ensureVariants creates the payload's variants the product does not have yet.
+func ensureVariants(p createPayload, m *ours, st *productState) *channel.Ack {
+	have := map[string]bool{}
+	for _, v := range st.Variants.Nodes {
+		var vals []string
+		for _, o := range v.SelectedOptions {
+			vals = append(vals, o.Name+"="+o.Value)
+		}
+		have[foldKey(vals...)] = true
+	}
+	var missing []map[string]any
+	for _, v := range p.Variants {
+		var vals []string
+		var ovs []map[string]any
+		for i, o := range p.Options {
+			name := strings.TrimSpace(o.Name)
+			vals = append(vals, name+"="+v.OptionVals[i])
+			ovs = append(ovs, map[string]any{kOptionOptionName: name, kOptionName: v.OptionVals[i]})
+		}
+		if have[foldKey(vals...)] {
+			continue
+		}
+		in := map[string]any{kPrice: formatMoney(v.PriceMinor, v.Currency), kVariantOptionValues: ovs}
+		if v.sku != "" {
+			in[kInventoryItem] = map[string]any{kSKU: v.sku, kTracked: v.tracked()}
+		} else {
+			in[kInventoryItem] = map[string]any{kTracked: v.tracked()}
+		}
+		missing = append(missing, in)
+	}
+	for i := 0; i < len(missing); i += bulkChunk {
+		end := min(i+bulkChunk, len(missing))
+		var r struct {
+			Create *struct {
+				Errors []userError `json:"userErrors"`
+			} `json:"productVariantsBulkCreate"`
+		}
+		if err := run(qVariantsBulkCreate, map[string]any{"productId": m.productID, "variants": missing[i:end]}, "", &r); err != nil {
+			a := failFor(err)
+			return &a
+		}
+		if r.Create == nil || len(r.Create.Errors) > 0 {
+			// The product stays as a draft with the variants it has: nothing is deleted.
+			hostLog(channel.LevelWarn, "listing.variants_rejected", nil)
+			a := fail("rejected_by_channel", false)
+			return &a
+		}
+	}
+	return nil
+}
+
+// freshState is what a product this attempt just made holds: a draft with the
+// first variant carrying the first value of every option.
+func freshState(p createPayload, m *ours) *productState {
+	st := &productState{ID: m.productID, Status: sDraft}
+	type vn = struct {
+		ID              string `json:"id"`
+		SKU             string `json:"sku"`
+		Barcode         string `json:"barcode"`
+		SelectedOptions []struct {
+			Name  string `json:"name"`
+			Value string `json:"value"`
+		} `json:"selectedOptions"`
+	}
+	n := vn{ID: m.variant0}
+	for i, o := range p.Options {
+		n.SelectedOptions = append(n.SelectedOptions, struct {
+			Name  string `json:"name"`
+			Value string `json:"value"`
+		}{strings.TrimSpace(o.Name), p.Variants[0].OptionVals[i]})
+	}
+	st.Variants.Nodes = append(st.Variants.Nodes, n)
+	return st
+}

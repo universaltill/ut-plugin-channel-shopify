@@ -64,7 +64,7 @@ const (
 	// Product.isGiftCard (ut-docs#7099, ADR-0220).
 	fGiftCard = `isGiftCard`
 	// The product fields an import row and a doorbell re-read share.
-	productFields = `id title descriptionHtml status updatedAt ` + fCategory + ` ` + fFeatured + ` ` + fMedia + ` ` + fGiftCard + ` variants(first: $vfirst) { ` + pageInfo + ` nodes { ` + variantFields + ` } }`
+	productFields = `id title descriptionHtml status updatedAt tags ` + fCategory + ` ` + fFeatured + ` ` + fMedia + ` ` + fGiftCard + ` variants(first: $vfirst) { ` + pageInfo + ` nodes { ` + variantFields + ` } }`
 	// What the name and status push decide from (ut-docs#5014), read ONCE per op:
 	// the title, the status, updatedAt (the "Shopify edited it later" guard) and
 	// the number of variants (a title is only written to a single-variant
@@ -89,6 +89,29 @@ const (
 	// Suffix that gives the productType write of one listing.upsert op its own
 	// idempotency key (the price write uses the op id).
 	keyType = ":type"
+
+	// Product creation (ut-docs#7358, ADR-0230, contract 8.7). Every name below
+	// is written from memory of the Admin API 2026-10 and has only run against
+	// internal/fakeshop: README "Verify first on the dev store" lists each.
+	// productCreate takes product: ProductCreateInput! (title, descriptionHtml,
+	// productType, status, tags, productOptions [{name, values [{name}]}]) and
+	// answers the plain UserError (field, no code); productVariantsBulkCreate
+	// takes ProductVariantsBulkInput (price, barcode, inventoryItem {sku,
+	// tracked}, optionValues [{optionName, name}]) and answers codes.
+	mProductCreate = `productCreate(product: $product) { product { id updatedAt variants(first: 1) { nodes { id } } } userErrors { field } }`
+	mVariantsBulk  = `productVariantsBulkCreate(productId: $productId, variants: $variants) { productVariants { id } userErrors { code } }`
+	// What a product holds, read after a find hit and as the final read of a
+	// create: status, tags, updatedAt and its variants (at most maxVariants).
+	fProductVariantsRead                                           = `id updatedAt status tags variants(first: 100) { nodes { id sku barcode selectedOptions { name value } } }`
+	kProductOptions, kOptionName, kOptionValues, kOptionOptionName = "productOptions", "name", "values", "optionName"
+	kTags, kInventoryItem, kTracked, kBarcode, kPrice, kSKU        = "tags", "inventoryItem", "tracked", "barcode", "price", "sku"
+	kVariantOptionValues                                           = "optionValues"
+	// The marker tag of a product made from a Universal Till item.
+	tagPrefix = "ut:"
+	// keyCreate suffixes: none. The create carries NO Idempotency-Key (the host
+	// would re-send it); a retry finds the product by tag or by cursor.
+	// Search fields of products(query:) and productVariants(query:).
+	sTag, sSKU, sBarcode = "tag", "sku", "barcode"
 
 	// Cancel and refund (ut-docs#4774). The operation roots, the argument and
 	// input names, the enum values and the user-error fields of orderCancel,
@@ -123,7 +146,7 @@ const (
 	// item is the VARIANT id, so the product to update comes from here.
 	// productVariant(id:), its product { id } and price (a decimal string) are
 	// written from memory: README row "productVariant(id:)".
-	mVariantLookup = `productVariant(id: $id) { id sku barcode product { id descriptionHtml ` + fProductState + ` ` + fCategory + ` } price }`
+	mVariantLookup = `productVariant(id: $id) { id sku barcode product { id descriptionHtml tags ` + fProductState + ` ` + fCategory + ` } price }`
 	// refundCreate takes the op id as Shopify's own idempotency key too
 	// (ADR-0169 section 3: mandatory on refund mutations).
 	// refund { totalRefundedSet } (Refund.totalRefundedSet, a MoneyBag) is what
@@ -192,14 +215,14 @@ var (
 		`currentAppInstallation { accessScopes { handle } } locations(first: 50) { nodes { id name ` + fLocationActive + ` } } ` +
 		`productsCount { count } ordersCount { count } }`}
 
-	qProducts = queryDef{Name: "Products", Cost: 700, Text: `query Products($first: Int!, $after: String, $vfirst: Int!) { ` +
+	qProducts = queryDef{Name: "Products", Cost: 710, Text: `query Products($first: Int!, $after: String, $vfirst: Int!) { ` +
 		`shop { currencyCode taxesIncluded } products(first: $first, after: $after, sortKey: ID) { ` + pageInfo +
 		` nodes { ` + productFields + ` } } }`}
 
 	// qProductsByID re-reads named products in ONE request (the product
 	// doorbell, ut-docs#7084): the same fields as the import, so a re-read row
 	// equals an imported row. A node that is null is gone or not readable.
-	qProductsByID = queryDef{Name: "ProductsByID", Cost: 880, Text: `query ProductsByID($ids: [ID!]!, $vfirst: Int!) { ` +
+	qProductsByID = queryDef{Name: "ProductsByID", Cost: 890, Text: `query ProductsByID($ids: [ID!]!, $vfirst: Int!) { ` +
 		`shop { currencyCode taxesIncluded } nodes(ids: $ids) { ... on Product { ` + productFields + ` } } }`}
 
 	// Webhook subscriptions (ut-docs#7084). webhookSubscriptions lists only
@@ -250,7 +273,7 @@ var (
 	qInventoryActivate = queryDef{Name: "InventoryActivate", Cost: 10, Mutation: true, Text: `mutation InventoryActivate($item: ID!, $loc: ID!, $key: String!) { ` +
 		`inventoryActivate(inventoryItemId: $item, locationId: $loc) ` + dIdempotent + ` { userErrors { field } } }`}
 
-	qVariantPrice = queryDef{Name: "VariantPrice", Cost: 5, Text: `query VariantPrice($id: ID!) { ` + mVariantLookup + ` }`}
+	qVariantPrice = queryDef{Name: "VariantPrice", Cost: 6, Text: `query VariantPrice($id: ID!) { ` + mVariantLookup + ` }`}
 
 	qProductType = queryDef{Name: "ProductType", Cost: 10, Mutation: true, Text: `mutation ProductType($product: ProductUpdateInput!) { ` + mProductType + ` }`}
 
@@ -272,6 +295,20 @@ var (
 
 	qVariantPrices = queryDef{Name: "VariantPrices", Cost: 20, Mutation: true, Text: `mutation VariantPrices($productId: ID!, $variants: [ProductVariantsBulkInput!]!) { ` +
 		`productVariantsBulkUpdate(productId: $productId, variants: $variants) { userErrors { code } } }`}
+
+	// Product creation (ut-docs#7358). The find queries read; the two mutations
+	// are the only writes of a create besides qVariantPrices and qProductType.
+	// Costs are hand-counted upper bounds (3 products; 50 variants with their product).
+	qFindByTag = queryDef{Name: "FindByTag", Cost: 10, Text: `query FindByTag($q: String!) { products(first: 3, query: $q) { nodes { id status tags } } }`}
+
+	qFindVariants = queryDef{Name: "FindVariants", Cost: 110, Text: `query FindVariants($q: String!, $first: Int!, $after: String) { ` +
+		`productVariants(first: $first, query: $q, after: $after) { ` + pageInfo + ` nodes { id sku barcode product { id status updatedAt tags } } } }`}
+
+	qProductVariants = queryDef{Name: "ProductVariants", Cost: 110, Text: `query ProductVariants($id: ID!) { node(id: $id) { ... on Product { ` + fProductVariantsRead + ` } } }`}
+
+	qProductCreate = queryDef{Name: "ProductCreate", Cost: 10, Mutation: true, Text: `mutation ProductCreate($product: ProductCreateInput!) { ` + mProductCreate + ` }`}
+
+	qVariantsBulkCreate = queryDef{Name: "VariantsBulkCreate", Cost: 60, Mutation: true, Text: `mutation VariantsBulkCreate($productId: ID!, $variants: [ProductVariantsBulkInput!]!) { ` + mVariantsBulk + ` }`}
 
 	qFulfilmentOrders = queryDef{Name: "FulfilmentOrders", Cost: 20, Text: `query FulfilmentOrders($id: ID!) { order(id: $id) { ` +
 		`cancelledAt displayFulfillmentStatus fulfillmentOrders(first: 10) { nodes { id status ` + fFOLocation + ` } } } }`}
