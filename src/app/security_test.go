@@ -29,6 +29,8 @@ var allowedMutations = map[string]bool{
 	"WebhookCreate": true, "WebhookUpdate": true,
 	// ut-docs#4774: a cancel keeps the order and a refund adds a refund; neither deletes.
 	"OrderCancel": true, "RefundCreate": true,
+	// ut-docs#7358: a product create and its extra variants. Still no delete, no archive.
+	"ProductCreate": true, "VariantsBulkCreate": true,
 }
 
 // destructiveNames are the only mutations whose text may mention removing,

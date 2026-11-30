@@ -1,0 +1,6 @@
+{"id":"7f3c1e0a-5a52-4d4e-8c1b-9a6c2d3e4f50","kind":"listing.upsert","external_id":"","cloud_id":"c0a8f3d2-2b1e-4c55-9d6e-1a2b3c4d5e6f",
+ "payload":{"cloud_id":"c0a8f3d2-2b1e-4c55-9d6e-1a2b3c4d5e6f","name":"Plain mug","description":"Stoneware","status":"active",
+  "publish_status":"draft","category_path":["Kitchen","Mugs"],
+  "changed":{},
+  "variants":[
+   {"cloud_id":"c0a8f3d2-2b1e-4c55-9d6e-1a2b3c4d5e6f","sku":"MUG-1","barcodes":["5012345678900"],"price_minor":800,"currency":"GBP","tax_included":true,"track_stock":true}]}}

@@ -73,21 +73,6 @@ func TestCapturedCloudUpsertPushesTheVariantPriceAndKeepsTheVariantId(t *testing
 	}
 }
 
-func TestCapturedCloudCreateIsRefusedAndSendsNothing(t *testing.T) {
-	op := loadOp(t, "cloud_create_op.json")
-	if op.ExternalID != "" {
-		t.Fatal("fixture is not a create")
-	}
-	e := newEnv(t, fakeshop.Options{})
-	a := e.outbox(op)[op.ID]
-	if a.Error == nil || a.Error.Code != "create_not_supported" || a.Error.Retryable {
-		t.Fatalf("%+v", a)
-	}
-	if len(e.shop.Requests()) != 0 {
-		t.Errorf("%d requests", len(e.shop.Requests()))
-	}
-}
-
 // Content fields are counted; structural keys (cloud_id, external_id,
 // variants, currency...) are not. A price-only record logs nothing, and the
 // cloud's real record always carries content, so a real push logs once.

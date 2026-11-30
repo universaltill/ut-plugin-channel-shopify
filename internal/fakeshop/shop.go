@@ -96,6 +96,11 @@ type product struct {
 	ImageSHA string
 	// ImageMediaID is the adapter's metafield unitill.image_media_id: the media it pushed.
 	ImageMediaID string
+	// Tags are the product's tags (ut-docs#7358: our own ut:<cloud id> marker).
+	Tags []string
+	// VisibleAt is the search-call count from which the search index lists the
+	// product (IndexLag: a new product is invisible to search for a while).
+	VisibleAt int
 }
 
 // Media is one product media item. Status is Shopify's MediaStatus.
@@ -227,6 +232,12 @@ type Shop struct {
 	subSeq                            int
 	refuseInclude                     bool
 	subUserErr                        string
+	indexLag                          int // search calls a newly created product stays invisible to search
+	searchCalls                       int
+	createSeq                         int
+	down                              map[string]int // operation -> requests still answered 503 with nothing performed
+	refuseBulk                        bool
+	fuzzy                             bool // search answers also near misses (a substring), as Shopify's ranking does
 }
 
 // New returns a seeded shop.
@@ -971,6 +982,14 @@ func (s *Shop) graphql(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	isMut := strings.HasPrefix(strings.TrimSpace(req.Query), "mutation")
+	s.mu.Lock()
+	if s.down[req.OperationName] > 0 {
+		s.down[req.OperationName]--
+		s.mu.Unlock()
+		writeJSON(w, 503, map[string]string{"errors": "Service unavailable"})
+		return
+	}
+	s.mu.Unlock()
 	s.mu.Lock()
 	hook := s.hooks[req.OperationName]
 	delete(s.hooks, req.OperationName)

@@ -8,7 +8,7 @@ import "encoding/json"
 func AllQueries() []string {
 	var out []string
 	for _, q := range []queryDef{qConnectTest, qProducts, qMoreVariants, qShopCurrency, qLocations, qLevels, qOrders, qOrder, qOrderLines, qContact,
-		qProductsByID, qWebhookList, qWebhookCreate, qWebhookUpdate, qStockTarget, qInventorySet, qInventoryActivate, qVariantPrice, qVariantPrices, qProductType, qProductImage, qProductCreateMedia, qProductReorderMedia, qMetafieldsSet, qFulfilmentOrders, qFulfillmentCreate,
+		qProductsByID, qWebhookList, qWebhookCreate, qWebhookUpdate, qStockTarget, qInventorySet, qInventoryActivate, qVariantPrice, qVariantPrices, qProductType, qProductImage, qProductCreateMedia, qProductReorderMedia, qMetafieldsSet, qFulfilmentOrders, qFulfillmentCreate, qFindByTag, qFindVariants, qProductVariants, qProductCreate, qVariantsBulkCreate,
 		qOrderCancel, qCancelJob, qRefundState, qSuggestedRefund, qRefundCreate} {
 		out = append(out, q.Text)
 	}
@@ -54,23 +54,26 @@ const (
 
 // Names written from memory, for the "verify first" test.
 const (
-	FLineAllocations = fLineAllocations
-	FFOLocation      = fFOLocation
-	FOrderTax        = fOrderTax
-	FShippingLines   = fShippingLines
-	FCompareField    = fCompareField
-	FCategory        = fCategory
-	FCompareAt       = fCompareAt
-	FLocationActive  = fLocationActive
-	MProductType     = mProductType
-	FProductState    = fProductState
-	DIdempotent      = dIdempotent
-	MOrderCancel     = mOrderCancel
-	MCancelJob       = mCancelJob
-	MRefundCreate    = mRefundCreate
-	FTotalRefunded   = fTotalRefunded
-	FSuggestedRefund = fSuggestedRefund
-	FOrderRefunds    = fOrderRefunds
+	FLineAllocations     = fLineAllocations
+	FFOLocation          = fFOLocation
+	FOrderTax            = fOrderTax
+	FShippingLines       = fShippingLines
+	FCompareField        = fCompareField
+	FCategory            = fCategory
+	FCompareAt           = fCompareAt
+	FLocationActive      = fLocationActive
+	MProductType         = mProductType
+	FProductState        = fProductState
+	DIdempotent          = dIdempotent
+	MOrderCancel         = mOrderCancel
+	MCancelJob           = mCancelJob
+	MRefundCreate        = mRefundCreate
+	FTotalRefunded       = fTotalRefunded
+	FSuggestedRefund     = fSuggestedRefund
+	FOrderRefunds        = fOrderRefunds
+	MProductCreate       = mProductCreate
+	MVariantsBulk        = mVariantsBulk
+	FProductVariantsRead = fProductVariantsRead
 )
 
 func CursorOK(s string) bool  { return cursorRe.MatchString(s) }
@@ -98,3 +101,8 @@ func MapProductJSON(js string, taxesIncluded bool) (string, string) {
 	b, _ := json.Marshal(l)
 	return string(b), reason
 }
+
+// SearchTerm, PendingAdd and PendingFind expose the create helpers to the tests.
+func SearchTerm(field, v string) (string, bool)         { return searchTerm(field, v) }
+func PendingAdd(list []byte, op, v string) []byte       { return pendingAdd(list, op, v) }
+func PendingFind(list []byte, op string) (string, bool) { return pendingFind(list, op) }

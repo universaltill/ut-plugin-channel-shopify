@@ -1,0 +1,8 @@
+{"id":"1b9d6bcd-bbfd-4b2d-9b5d-ab8dfbbd4bed","kind":"listing.upsert","external_id":"","cloud_id":"c0a8f3d2-2b1e-4c55-9d6e-1a2b3c4d5e70",
+ "payload":{"cloud_id":"c0a8f3d2-2b1e-4c55-9d6e-1a2b3c4d5e70","name":"Linen shirt","description":"Plain text","status":"active",
+  "publish_status":"active","category_path":["Clothing","Shirts"],
+  "options":[{"name":"Size","values":["L","M"]},{"name":"Colour","values":["Blue"]}],
+  "changed":{},
+  "variants":[
+   {"cloud_id":"9b1d2f3a-0c4e-4a5b-8c6d-7e8f9a0b1c2d","sku":"LS-L-BLU","barcodes":["5012345678917"],"price_minor":3500,"currency":"GBP","tax_included":true,"track_stock":true,"option_values":["L","Blue"]},
+   {"cloud_id":"2e4f6a8b-1d3c-4e5f-9a7b-0c1d2e3f4a5b","sku":"LS-M-BLU","price_minor":3500,"currency":"GBP","tax_included":true,"track_stock":true,"option_values":["M","Blue"]}]}}

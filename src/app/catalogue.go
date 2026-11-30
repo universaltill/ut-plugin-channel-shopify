@@ -63,7 +63,10 @@ type outVariant struct {
 // outListing shadows Listing.Variants with outVariant (the outer field wins in JSON).
 type outListing struct {
 	channel.Listing
-	Variants []outVariant `json:"variants,omitempty"`
+	// UTCloudID is the cloud id in our product tag ut:<uuid> (ut-docs#7358,
+	// contract section 2): a product made from that item. Absent otherwise.
+	UTCloudID string       `json:"ut_cloud_id,omitempty"`
+	Variants  []outVariant `json:"variants,omitempty"`
 }
 
 type gqlVariants struct {
@@ -110,6 +113,7 @@ type gqlProduct struct {
 	Description string      `json:"descriptionHtml"` // HTML: Product.description glues paragraphs ("ab"), live 2026-11-23
 	Status      string      `json:"status"`
 	UpdatedAt   string      `json:"updatedAt"`
+	Tags        []string    `json:"tags"`
 	Variants    gqlVariants `json:"variants"`
 	IsGiftCard  bool        `json:"isGiftCard"`
 	// Media is Product.media in the merchant's order (ut-docs#7101).
@@ -329,6 +333,12 @@ func mapProduct(p *gqlProduct, shop shopInfo) (outListing, string) {
 	l.Listing = channel.Listing{
 		Identity: channel.Identity{ExternalID: p.ID, ExternalVersion: p.UpdatedAt},
 		Title:    clip(p.Title, 255), Description: clip(NormalizeText(p.Description), 5000), Status: listingStatus(p.Status),
+	}
+	for _, tg := range p.Tags {
+		if id := tagCloudID(tg); id != "" {
+			l.UTCloudID = id
+			break
+		}
 	}
 	if p.IsGiftCard {
 		l.Kind = "gift_card" // ut-docs#7099, ADR-0220: the cloud decides what to do with it
