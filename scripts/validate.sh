@@ -60,14 +60,14 @@ if cap.get("items") != "both": errs.append("capabilities.items must be 'both': t
 # ut-docs#5014 / #6843, ADR-0202 + its 2026-11-23 amendment): every synced field syncs both ways, the later change wins.
 # The cloud hashes a listing only over these fields (plus active); the adapter pushes the variant price, the product title
 # (single-variant only), the description, the variant SKU and the FIRST barcode. category_path stays out (fill-only write),
-# compare_at is never pushed (ut-docs#4774). "image" is NOT listed: the till validator (universal-till
-# internal/plugins/manifest_channel.go channelPushFields) rejects it until ADR-0212 is Accepted (ut-docs#6975; 0.7.0 and 0.7.1
-# were rejected for it). The image.upsert code stays dormant: the cloud queues it only for a declared field.
+# compare_at is never pushed (ut-docs#4774). "image" is listed since 0.9.1 (ADR-0212 Accepted 2026-12-03, ut-docs#7821; the till
+# validator must allow it, ut-docs#6975: 0.7.0 and 0.7.1 were rejected for it). The cloud still queues image.upsert only with its
+# signing key and the channel_outbound_images_enabled switch on (dormant until then).
 # Whatever is declared must also be a subset of the till's allowed list (scripts/check-push-fields.sh, run at the end).
-if c.get("push_fields") != ["price", "name", "description", "sku", "barcodes"]: errs.append('channel.push_fields must be ["price","name","description","sku","barcodes"]: the adapter pushes exactly these (category is fill-only, compare_at is not pushed; image waits for ADR-0212 and a till that allows it, ut-docs#6975), so any other list re-queues no-op upserts or loops')
+if c.get("push_fields") != ["price", "name", "description", "sku", "barcodes", "image"]: errs.append('channel.push_fields must be ["price","name","description","sku","barcodes","image"]: the adapter pushes exactly these (category is fill-only, compare_at is not pushed; image since 0.9.1, ADR-0212), so any other list re-queues no-op upserts or loops')
 # ut-docs#7084 (0.8.0): inbound images are gated on capabilities.images = pull (never on push_fields), and the product
 # topics are the doorbell the host registers through channel.webhook.register.ask. Inbound only: "both" needs the signing key.
-if cap.get("images") != "pull": errs.append("capabilities.images must be 'pull' (ut-docs#7084: inbound image only; outbound stays off until ADR-0212 is Accepted)")
+if cap.get("images") != "both": errs.append("capabilities.images must be 'both' (0.9.1: inbound pull stays, gated on pull-or-both by the cloud; outbound push, ADR-0212)")
 for tp in ("products/create", "products/update", "products/delete"):
     if tp not in (c.get("webhooks") or {}).get("topics", []): errs.append(f"webhooks.topics must declare {tp} (ut-docs#7084 product doorbell)")
 if cap.get("variants") not in ("pull", "both"): errs.append("capabilities.variants is 'pull' or 'both' (price push to existing variants only)")

@@ -7,7 +7,7 @@ set -euo pipefail
 m="${1:-$(dirname "$0")/../manifest.json}"
 python3 - "$m" <<'PY'
 import json, sys
-ALLOWED = ["name", "description", "sku", "barcodes", "price", "compare_at", "category_path"]
+ALLOWED = ["name", "description", "sku", "barcodes", "price", "compare_at", "category_path", "image"]
 m = json.load(open(sys.argv[1]))
 pf = (m.get("channel") or {}).get("push_fields", [])
 bad = [f for f in pf if f not in ALLOWED]
