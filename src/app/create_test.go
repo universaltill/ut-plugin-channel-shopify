@@ -80,7 +80,7 @@ func TestCreateSingleDraftSequenceAndAck(t *testing.T) {
 	if a.Error != nil || !app.OKGID("ProductVariant", a.ExternalID) || a.ExternalVersion == "" {
 		t.Fatalf("ack %+v", a)
 	}
-	want := []string{"ShopCurrency", "FindByTag", "FindVariants", "FindVariants", "ProductCreate", "VariantPrices", "ProductVariants"}
+	want := []string{"ShopCurrency", "FindByTag", "FindVariants", "FindVariants", "ProductCreate", "VariantPrices", "CollectionFind", "CollectionCreate", "CollectionAddProducts", "ProductVariants"}
 	if got := reqOps(e); !reflect.DeepEqual(got, want) {
 		t.Fatalf("requests %v, want %v", got, want)
 	}
@@ -490,13 +490,13 @@ func TestCreateOfAHundredVariantsUsesTwoBulkCallsAndStaysInTheBudget(t *testing.
 	}
 }
 
-func TestSingleCreateStaysUnderEightRequests(t *testing.T) {
+func TestSingleCreateStaysUnderElevenRequests(t *testing.T) {
 	e := newEnv(t, fakeshop.Options{})
 	op := editedCreate(t, "single", "b-1", func(p map[string]any) { p["publish_status"] = "active" })
 	if a := e.outbox(op)["b-1"]; a.Error != nil {
 		t.Fatalf("%+v", a)
 	}
-	if n := len(e.shop.Requests()); n > 8 {
+	if n := len(e.shop.Requests()); n > 11 { // 8 + the category's collection (find, create, add)
 		t.Errorf("%d requests: %v", n, reqOps(e))
 	}
 }

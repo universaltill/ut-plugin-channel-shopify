@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/url"
 	"regexp"
+	"strconv"
 	"strings"
 
 	"github.com/universaltill/universal-till/sdk/plugin/channel"
@@ -34,11 +35,13 @@ import (
 // later identical push add the same image again.
 
 const (
-	imgNamespace = "unitill"
-	imgKey       = "image_sha256"
-	imgMediaKey  = "image_media_id"
-	maxAltRunes  = 512
-	maxFetchURL  = 2048
+	imgNamespace  = "unitill"
+	imgKey        = "image_sha256"
+	imgMediaKey   = "image_media_id"
+	imgGalleryKey = "gallery_shas" // JSON list of "<sha>:<media gid>" of the gallery images this plugin added (last maxGallery)
+	maxAltRunes   = 512
+	maxFetchURL   = 2048
+	maxGallery    = 10 // the cloud's gallery positions run 2..10 (position 1 is the primary)
 )
 
 var shaRe = regexp.MustCompile(`^[0-9a-f]{64}$`)
@@ -61,6 +64,7 @@ func imageUpsert(op channel.OutboxOp) channel.Ack {
 		ContentType json.RawMessage `json:"content_type"`
 		FetchURL    json.RawMessage `json:"fetch_url"`
 		Alt         string          `json:"alt"`
+		Position    *int            `json:"position"` // 2..10: a GALLERY image (ut-docs#7848), absent = the primary
 	}
 	// A payload with none of the image keys is the pre-ADR-0212 shape (or an
 	// operation of another kind): not something this adapter does.
@@ -74,7 +78,7 @@ func imageUpsert(op channel.OutboxOp) channel.Ack {
 		json.Unmarshal(p.SHA256, &sha) != nil || json.Unmarshal(p.ContentType, &ctype) != nil || json.Unmarshal(p.FetchURL, &src) != nil ||
 		!shaRe.MatchString(sha) || !imageTypes[ctype] || !okImageURL(src) ||
 		!okGID(tVariant, op.ExternalID) || (p.ExternalID != "" && p.ExternalID != op.ExternalID) ||
-		len([]rune(p.Alt)) > maxAltRunes {
+		len([]rune(p.Alt)) > maxAltRunes || p.Position != nil && (*p.Position < 2 || *p.Position > maxGallery) {
 		hostLog(channel.LevelWarn, "image.invalid_payload", nil)
 		return fail("invalid_payload", false)
 	}
@@ -92,19 +96,26 @@ func imageUpsert(op channel.OutboxOp) channel.Ack {
 			MediaRef *struct {
 				Value string `json:"value"`
 			} `json:"mediaRef"`
+			GalleryRef *struct {
+				Value string `json:"value"`
+			} `json:"galleryRef"`
 			Media struct {
 				Nodes []struct {
 					ID     string `json:"id"`
 					Status string `json:"status"`
+					Alt    string `json:"alt"`
 				} `json:"nodes"`
 			} `json:"media"`
 		} `json:"product"`
 	}
-	if err := run(qProductImage, map[string]any{"id": pid, "ns": imgNamespace, "key": imgKey, "mkey": imgMediaKey}, "", &held); err != nil {
+	if err := run(qProductImage, map[string]any{"id": pid, "ns": imgNamespace, "key": imgKey, "mkey": imgMediaKey, "gkey": imgGalleryKey}, "", &held); err != nil {
 		return failFor(err)
 	}
 	if held.Product == nil {
 		return fail("not_found", false)
+	}
+	if p.Position != nil {
+		return galleryImage(op, pid, src, sha, p.Alt, *p.Position, galleryExisting(held.Product.GalleryRef, held.Product.Media.Nodes, sha, p.Alt), galleryPrior(held.Product.GalleryRef), len(held.Product.Media.Nodes))
 	}
 	ours := ""
 	if mr := held.Product.MediaRef; mr != nil && mr.Value != "" {
@@ -162,6 +173,119 @@ func imageUpsert(op channel.OutboxOp) channel.Ack {
 		moves := []any{map[string]any{"id": mid, "newPosition": "0"}}
 		if err := run(qProductReorderMedia, map[string]any{"id": pid, "moves": moves}, op.ID+":move", &re); err != nil || len(re.Reorder.Errors) > 0 {
 			hostLog(channel.LevelWarn, "image.not_made_primary", nil)
+		}
+	}
+	return channel.Ack{ExternalID: mid}
+}
+
+// galleryExisting is the media of the product that already IS this gallery image,
+// or "": the one recorded in the gallery metafield for this sha (and still there, not
+// FAILED), else a media with the same non-empty alt (a send whose answer was lost
+// never reached the metafield). A repeated or retried op is then a no-op.
+func galleryExisting(ref *struct {
+	Value string `json:"value"`
+}, nodes []struct {
+	ID     string `json:"id"`
+	Status string `json:"status"`
+	Alt    string `json:"alt"`
+}, sha, alt string) string {
+	var recorded []string
+	if ref != nil {
+		_ = json.Unmarshal([]byte(ref.Value), &recorded)
+	}
+	for _, n := range nodes {
+		if strings.ToUpper(n.Status) == "FAILED" {
+			continue
+		}
+		for _, r := range recorded {
+			if r == sha+":"+n.ID {
+				return n.ID
+			}
+		}
+	}
+	if alt != "" {
+		for _, n := range nodes {
+			if n.Alt == alt && strings.ToUpper(n.Status) != "FAILED" {
+				return n.ID
+			}
+		}
+	}
+	return ""
+}
+
+func galleryPrior(ref *struct {
+	Value string `json:"value"`
+}) string {
+	if ref == nil {
+		return ""
+	}
+	return ref.Value
+}
+
+// rememberGallery appends "<sha>:<media>" to the gallery metafield (last maxGallery
+// entries). Best effort: the media is on the product once the create was accepted,
+// so a failure here is logged and never fails the op (a retry would add a twin).
+func rememberGallery(opID, pid, prior, sha, mid string) {
+	var list []string
+	_ = json.Unmarshal([]byte(prior), &list)
+	list = append(list, sha+":"+mid)
+	if len(list) > maxGallery {
+		list = list[len(list)-maxGallery:]
+	}
+	val, _ := json.Marshal(list)
+	var set struct {
+		Set struct {
+			Errors []struct{} `json:"userErrors"`
+		} `json:"metafieldsSet"`
+	}
+	mf := []any{map[string]any{"ownerId": pid, "namespace": imgNamespace, "key": imgGalleryKey, "type": "single_line_text_field", "value": string(val)}}
+	if err := run(qMetafieldsSet, map[string]any{"metafields": mf}, opID+":gal", &set); err != nil || len(set.Set.Errors) > 0 {
+		hostLog(channel.LevelWarn, "image.gallery_not_recorded", nil)
+	}
+}
+
+// galleryImage adds a GALLERY image (image.upsert with `position` 2..10, ut-docs#7848):
+// unless the product already holds it (existing, see galleryExisting: then that media
+// is acked and nothing is sent), the media is added and placed at index position-1
+// when the product has that many media already, else it stays where Shopify appended
+// it (the end). It is never made primary, never touches the primary bookkeeping
+// metafields, and nothing is deleted. The new media's sha is recorded in the gallery
+// metafield (best effort, logged) so a retry or repeat does not add a twin.
+func galleryImage(op channel.OutboxOp, pid, src, sha, alt string, position int, existing, prior string, have int) channel.Ack {
+	if existing != "" {
+		hostLog(channel.LevelInfo, "image.gallery_already_there", nil)
+		return channel.Ack{ExternalID: existing}
+	}
+	var created struct {
+		Create struct {
+			Media []struct {
+				ID string `json:"id"`
+			} `json:"media"`
+			Errors []struct{} `json:"mediaUserErrors"`
+		} `json:"productCreateMedia"`
+	}
+	in := map[string]any{"originalSource": src, "mediaContentType": "IMAGE"}
+	if alt != "" {
+		in["alt"] = alt
+	}
+	if err := run(qProductCreateMedia, map[string]any{"productId": pid, "media": []any{in}}, "", &created); err != nil {
+		return failFor(err)
+	}
+	if len(created.Create.Errors) > 0 || len(created.Create.Media) != 1 || created.Create.Media[0].ID == "" {
+		hostLog(channel.LevelWarn, "image.media_rejected", nil)
+		return fail("rejected_by_channel", false)
+	}
+	mid := created.Create.Media[0].ID
+	rememberGallery(op.ID, pid, prior, sha, mid)
+	if idx := position - 1; idx < have { // fewer media than that: it is already at its place (the end)
+		var re struct {
+			Reorder struct {
+				Errors []struct{} `json:"mediaUserErrors"`
+			} `json:"productReorderMedia"`
+		}
+		moves := []any{map[string]any{"id": mid, "newPosition": strconv.Itoa(idx)}}
+		if err := run(qProductReorderMedia, map[string]any{"id": pid, "moves": moves}, op.ID+":move", &re); err != nil || len(re.Reorder.Errors) > 0 {
+			hostLog(channel.LevelWarn, "image.gallery_not_placed", nil)
 		}
 	}
 	return channel.Ack{ExternalID: mid}

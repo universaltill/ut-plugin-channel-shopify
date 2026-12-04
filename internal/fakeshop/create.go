@@ -298,6 +298,20 @@ func (s *Shop) opProductCreate(req gqlRequest) obj {
 	bad := func(f string) obj {
 		return obj{"productCreate": obj{"product": nil, "userErrors": userErrs(f)}}
 	}
+	var media []struct {
+		Source string `json:"originalSource"`
+		Alt    string `json:"alt"`
+		Type   string `json:"mediaContentType"`
+	}
+	s.vars(req, "media", &media)
+	if s.refuseMedia && len(media) > 0 {
+		return bad("media")
+	}
+	for _, m := range media {
+		if !strings.HasPrefix(m.Source, "https://") || m.Type != "IMAGE" {
+			return bad("media")
+		}
+	}
 	if strings.TrimSpace(in.Title) == "" || len([]rune(in.Title)) > 255 {
 		return bad("title")
 	}
@@ -330,9 +344,20 @@ func (s *Shop) opProductCreate(req gqlRequest) obj {
 		v.Options = [][2]string{{"Title", "Default Title"}}
 	}
 	p.Variants = []variant{v}
+	var mnodes []obj
+	for _, m := range media {
+		s.mediaSeq++
+		md := Media{ID: gid("MediaImage", 9000+s.mediaSeq), Source: m.Source, Alt: m.Alt, Status: "UPLOADED"}
+		p.Media = append(p.Media, md)
+		mnodes = append(mnodes, obj{"id": md.ID})
+	}
+	if mnodes == nil {
+		mnodes = []obj{}
+	}
 	s.products = append(s.products, p)
 	s.acts["create:"+p.ID]++
-	return obj{"productCreate": obj{"product": obj{"id": p.ID, "updatedAt": p.UpdatedAt, "variants": obj{"nodes": []obj{{"id": v.ID}}}}, "userErrors": []obj{}}}
+	s.acts["createmedia:"+p.ID] += len(media)
+	return obj{"productCreate": obj{"product": obj{"id": p.ID, "updatedAt": p.UpdatedAt, "variants": obj{"nodes": []obj{{"id": v.ID}}}, "media": obj{"nodes": mnodes}}, "userErrors": []obj{}}}
 }
 
 func (s *Shop) opVariantsBulkCreate(req gqlRequest) obj {

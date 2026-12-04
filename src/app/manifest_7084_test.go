@@ -34,7 +34,7 @@ func TestManifest080DeclaresProductTopicsAndPullImagesAndKeepsScopes(t *testing.
 	if err := json.Unmarshal(raw, &m); err != nil {
 		t.Fatal(err)
 	}
-	if m.Version != "0.9.1" {
+	if m.Version != "0.10.0" {
 		t.Errorf("version %s", m.Version)
 	}
 	if !reflect.DeepEqual(m.Permissions, []string{"net:{account}"}) {
@@ -61,7 +61,7 @@ func TestManifest080DeclaresProductTopicsAndPullImagesAndKeepsScopes(t *testing.
 	if m.Channel.Capabilities["images"] != "both" {
 		t.Errorf("capabilities.images = %q, want both (0.9.1: inbound pull kept, outbound push on, ADR-0212)", m.Channel.Capabilities["images"])
 	}
-	if !reflect.DeepEqual(m.Channel.PushFields, []string{"price", "name", "description", "sku", "barcodes", "image"}) {
-		t.Errorf("push_fields %v: image is declared since 0.9.1 (ADR-0212 Accepted)", m.Channel.PushFields)
+	if !reflect.DeepEqual(m.Channel.PushFields, []string{"price", "name", "description", "sku", "barcodes", "image", "category_path"}) {
+		t.Errorf("push_fields %v: image since 0.9.1 (ADR-0212), category_path since 0.10.0 (ADR-0243)", m.Channel.PushFields)
 	}
 }

@@ -198,6 +198,14 @@ func stockSet(op channel.OutboxOp) channel.Ack {
 		}
 		loc = p.Location
 	}
+	return setStock(op.ID, op.ExternalID, variant, loc, *p.Available, op.Expect)
+}
+
+// setStock is the absolute quantity write of a stock.set op and of a create that
+// carries a quantity (ADR-0243): keyBase makes the idempotency keys, externalID is
+// what the ack carries, loc may be "" (the one location the item holds or the shop
+// has; never a guess between several), expect the compare-and-set value or nil.
+func setStock(keyBase, externalID, variant, loc string, available int64, expect *int64) channel.Ack {
 	var t stockTarget
 	if err := run(qStockTarget, map[string]any{"id": variant}, "", &t); err != nil {
 		return failFor(err)
@@ -233,21 +241,21 @@ func stockSet(op channel.OutboxOp) channel.Ack {
 			} `json:"inventoryActivate"`
 		}
 		// Its own key: a different mutation from the set below (ut-docs#4920).
-		if err := run(qInventoryActivate, map[string]any{"item": t.Node.Item.ID, "loc": loc, "key": op.ID + keyActivate}, op.ID+keyActivate, &a); err != nil {
+		if err := run(qInventoryActivate, map[string]any{"item": t.Node.Item.ID, "loc": loc, "key": keyBase + keyActivate}, keyBase+keyActivate, &a); err != nil {
 			return failFor(err)
 		}
 		if len(a.Activate.Errors) > 0 {
 			return fail("rejected_by_channel", false)
 		}
 	}
-	line := map[string]any{"inventoryItemId": t.Node.Item.ID, kLocationID: loc, "quantity": *p.Available}
+	line := map[string]any{"inventoryItemId": t.Node.Item.ID, kLocationID: loc, "quantity": available}
 	input := map[string]any{"name": "available", "reason": "correction", "quantities": []any{line}}
 	// Shopify 2026-10 requires changeFromQuantity on every quantity: the value
 	// the cloud last saw is a compare-and-set, an explicit null is "no compare"
 	// (there is no ignoreCompareQuantity field, ut-docs#4920).
 	line[fCompareField] = nil
-	if op.Expect != nil && held {
-		line[fCompareField] = *op.Expect
+	if expect != nil && held {
+		line[fCompareField] = *expect
 	}
 	var r struct {
 		Set *struct {
@@ -260,7 +268,7 @@ func stockSet(op channel.OutboxOp) channel.Ack {
 	// Shopify refuses one key reused with different input, and a redelivery
 	// after an activation compares where the first delivery did not: a set of a
 	// level that was not held has its own key.
-	key := op.ID
+	key := keyBase
 	if !held {
 		key += keyNew
 	}
@@ -272,9 +280,9 @@ func stockSet(op channel.OutboxOp) channel.Ack {
 	}
 	switch code := userErrCode(r.Set.Errors); {
 	case code == "":
-		return channel.Ack{ExternalID: op.ExternalID, ExternalVersion: strconv.FormatInt(*p.Available, 10)}
+		return channel.Ack{ExternalID: externalID, ExternalVersion: strconv.FormatInt(available, 10)}
 	case strings.Contains(code, "STALE"):
-		return staleStock(variant, loc, op)
+		return staleStock(variant, loc)
 	}
 	return fail("rejected_by_channel", false)
 }
@@ -283,7 +291,7 @@ func stockSet(op channel.OutboxOp) channel.Ack {
 // the one the cloud last saw. Report what the channel holds now, ask for a pull of recent
 // orders (once per ask, after the drain) (ADR-0169 section 8: orders explain the difference), and let the
 // cloud recompute and requeue. Nothing was written.
-func staleStock(variant, loc string, op channel.OutboxOp) channel.Ack {
+func staleStock(variant, loc string) channel.Ack {
 	var t stockTarget
 	if err := run(qStockTarget, map[string]any{"id": variant}, "", &t); err == nil && t.Node != nil && t.Node.Item != nil {
 		if qty, ok := t.level(loc); ok && qty >= 0 {
@@ -695,6 +703,7 @@ func listingUpsert(op channel.OutboxOp) channel.Ack {
 	chDesc, pushDesc := p.Changed["description"]
 	chSKU, pushSKU := p.Changed["sku"]
 	chBar, pushBar := p.Changed["barcodes"]
+	chCat, pushCat := p.Changed["category_path"] // ADR-0243: the channel declares category_path
 	wantDesc, wantSKU, wantBar := NormalizeText(p.Description), "", ""
 	descText := strings.ToValidUTF8(p.Description, "")
 	skuOK, barOK := true, true
@@ -714,7 +723,8 @@ func listingUpsert(op channel.OutboxOp) channel.Ack {
 	if n := len(p.CategoryPath); n > 0 {
 		wantType = categoryName(p.CategoryPath[n-1])
 	}
-	if !pushPrice && !pushName && !pushActive && !pushDesc && !pushSKU && !pushBar && !pushPubStatus {
+	catWrite := pushCat && wantType != ""
+	if !pushPrice && !pushName && !pushActive && !pushDesc && !pushSKU && !pushBar && !pushPubStatus && !catWrite {
 		logFieldsIgnored(op)
 		return channel.Ack{ExternalID: op.ExternalID} // nothing of ours changed (an empty changed): no request
 	}
@@ -746,12 +756,46 @@ func listingUpsert(op channel.OutboxOp) channel.Ack {
 	}
 	pr := cur.Variant.Product
 	tagged := uuidRe.MatchString(op.CloudID) && hasTag(pr.Tags, ownTag(op.CloudID))
-	// Written ONLY to a product that has no category at all in Shopify (no type,
-	// no standard category, no collection): the cloud sends category_path
-	// whenever the item's category differs from the link baseline, and category_path
-	// is not in push_fields, so an ack never moves that baseline (ut-docs#5014); a
-	// rule that overwrote would undo a merchant's own change at the next edit.
+	// Without category_path in `changed` (an older cloud): written ONLY to a product that
+	// has no category at all in Shopify (no type, no standard category, no collection),
+	// so a rule that overwrote would not undo a merchant's own change at the next edit.
 	writeType := wantType != "" && pr.single() == ""
+	// ADR-0243: with category_path in the changed map the cloud says the item's category
+	// changed in Universal Till (the last writer): the type is OVERWRITTEN and the product
+	// moves to the new leaf's collection, but ONLY with proof: a parseable change time `at`
+	// and a readable `was`, and Shopify's category not edited later than the item's (value
+	// differs from what the cloud knew AND updatedAt is later). No `at` = no proof UT changed
+	// last (the item's category stamp is new): fill-only, never overwrite, never move. A
+	// malformed `was` is treated as Shopify-later: no overwrite.
+	moveColl, moveFrom := false, categoryName(pr.ProductType)
+	if catWrite {
+		if _, ok := parseStamp(chCat.At); !ok {
+			hostLog(channel.LevelInfo, "listing.category_skipped_no_change_time", nil)
+		} else {
+			writeType, moveColl = wantType != categoryName(pr.ProductType), true
+			var was []string
+			switch {
+			case len(chCat.Was) > 0 && string(chCat.Was) != "null" && json.Unmarshal(chCat.Was, &was) != nil:
+				hostLog(channel.LevelInfo, "listing.category_skipped_bad_was", nil)
+				writeType, moveColl = false, false
+			default:
+				wasLeaf := ""
+				if n := len(was); n > 0 {
+					wasLeaf = categoryName(was[n-1])
+				}
+				if moveFrom == wantType && wasLeaf != "" {
+					moveFrom = wasLeaf // a retry: the type is written, the collection it replaced is the cloud's baseline
+				}
+				// A type that already equals the wanted one is ours (a retry after the type
+				// write, whose updatedAt is later than `at`) or the merchant agrees: never
+				// Shopify-later, so the idempotent collection step still runs.
+				if chCat.shopifyLater(pr.single() != "" && pr.single() != wasLeaf && categoryName(pr.ProductType) != wantType, pr.UpdatedAt) {
+					hostLog(channel.LevelInfo, "listing.category_skipped_shopify_newer", nil)
+					writeType, moveColl = false, false
+				}
+			}
+		}
+	}
 	now, priceOK := parseMoney(cur.Variant.Price, want.Currency)
 	writePrice := pushPrice && (!priceOK || now != want.PriceMinor)
 	if writePrice && !legacy {
@@ -827,7 +871,7 @@ func listingUpsert(op channel.OutboxOp) channel.Ack {
 			in[kStatus] = st
 		}
 	}
-	if !writeVariant && len(in) == 1 {
+	if !writeVariant && len(in) == 1 && !moveColl {
 		logFieldsIgnored(op)
 		return channel.Ack{ExternalID: op.ExternalID} // already there: no write
 	}
@@ -874,6 +918,14 @@ func listingUpsert(op channel.OutboxOp) channel.Ack {
 			hostLog(channel.LevelWarn, "listing.category_rejected", nil)
 		}
 	}
+	if moveColl {
+		if bad := moveCollection(pr.ID, moveFrom, wantType, op.ID); bad != nil {
+			if bad.Error != nil && bad.Error.Retryable {
+				return *bad // the type is written; the repeat finds nothing to change but the collection
+			}
+			hostLog(channel.LevelWarn, "listing.collection_not_moved", nil)
+		}
+	}
 	logFieldsIgnored(op)
 	return channel.Ack{ExternalID: op.ExternalID}
 }
@@ -882,7 +934,9 @@ func listingUpsert(op channel.OutboxOp) channel.Ack {
 // these are counted: structural keys (cloud_id, external_id, variants,
 // currency, price_minor, tax_included) are not fields the owner edited.
 var (
-	ignoredTop     = []string{"description", "category", "images", "image", "tags"}
+	// description is counted only for a cloud that sends no changed map (it pushes nothing but the
+	// price); category_path is a pushed field since 0.10.0 and the image goes by its own op.
+	ignoredTop     = []string{"description", "images", "image", "tags"}
 	ignoredVariant = []string{"sku", "barcodes", "compare_at_minor"}
 )
 

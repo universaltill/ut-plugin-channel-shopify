@@ -59,12 +59,16 @@ if cap.get("items") != "both": errs.append("capabilities.items must be 'both': t
 # push_fields MUST be exactly ["price","name","description","sku","barcodes"] (owner requirements 2026-11-20 and 2026-11-23,
 # ut-docs#5014 / #6843, ADR-0202 + its 2026-11-23 amendment): every synced field syncs both ways, the later change wins.
 # The cloud hashes a listing only over these fields (plus active); the adapter pushes the variant price, the product title
-# (single-variant only), the description, the variant SKU and the FIRST barcode. category_path stays out (fill-only write),
+# (single-variant only), the description, the variant SKU and the FIRST barcode. category_path joined in 0.10.0 (see below),
 # compare_at is never pushed (ut-docs#4774). "image" is listed since 0.9.1 (ADR-0212 Accepted 2026-12-03, ut-docs#7821; the till
 # validator must allow it, ut-docs#6975: 0.7.0 and 0.7.1 were rejected for it). The cloud still queues image.upsert only with its
 # signing key and the channel_outbound_images_enabled switch on (dormant until then).
 # Whatever is declared must also be a subset of the till's allowed list (scripts/check-push-fields.sh, run at the end).
-if c.get("push_fields") != ["price", "name", "description", "sku", "barcodes", "image"]: errs.append('channel.push_fields must be ["price","name","description","sku","barcodes","image"]: the adapter pushes exactly these (category is fill-only, compare_at is not pushed; image since 0.9.1, ADR-0212), so any other list re-queues no-op upserts or loops')
+# 0.10.0 (ut-docs#7848, ADR-0243) adds "category_path": a category change in Universal Till overwrites productType and moves the
+# product to the leaf's manual collection (the till validator already allows it).
+if c.get("push_fields") != ["price", "name", "description", "sku", "barcodes", "image", "category_path"]: errs.append('channel.push_fields must be ["price","name","description","sku","barcodes","image","category_path"]: the adapter pushes exactly these (compare_at is not pushed; image since 0.9.1, ADR-0212; category_path since 0.10.0, ADR-0243), so any other list re-queues no-op upserts or loops')
+if cap.get("categories") != "both": errs.append("capabilities.categories must be 'both' (0.10.0: category in via productType/collection, out via category_path, ADR-0243)")
+if "inventory_levels/update" not in (c.get("webhooks") or {}).get("topics", []): errs.append("webhooks.topics must declare inventory_levels/update (0.10.0 stock doorbell, ADR-0243)")
 # ut-docs#7084 (0.8.0): inbound images are gated on capabilities.images = pull (never on push_fields), and the product
 # topics are the doorbell the host registers through channel.webhook.register.ask. Inbound only: "both" needs the signing key.
 if cap.get("images") != "both": errs.append("capabilities.images must be 'both' (0.9.1: inbound pull stays, gated on pull-or-both by the cloud; outbound push, ADR-0212)")

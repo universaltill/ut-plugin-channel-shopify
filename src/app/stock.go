@@ -159,3 +159,56 @@ func observed(variant, location string, available int64, version string) channel
 		Variant:  variant, Location: location, Available: available,
 	}
 }
+
+// observeItems is the stock doorbell's re-read (ADR-0243): for each inventory
+// item a webhook named, read its levels and submit the available quantity of the
+// tracked variant at each location, exactly the records the tick sweep makes (same
+// identity, same version), so the cloud sees the same observation whichever path
+// found it and a repeat is a host no-op. Ids over the ask's cost budget come back
+// as deferred (the host retries them; the sweep also finds them).
+func observeItems(ids []string) (observedN int, deferred []string, err error) {
+	var obs []channel.StockObserved
+	for i, id := range ids {
+		if spent.cost+qItemLevels.Cost > askCostBudget {
+			deferred = ids[i:]
+			break
+		}
+		var d struct {
+			Item *struct {
+				Tracked bool `json:"tracked"`
+				Variant *struct {
+					ID string `json:"id"`
+				} `json:"variant"`
+				Levels struct {
+					Nodes []struct {
+						UpdatedAt string `json:"updatedAt"`
+						Location  struct {
+							ID string `json:"id"`
+						} `json:"location"`
+						Quantities []struct {
+							Quantity int64 `json:"quantity"`
+						} `json:"quantities"`
+					} `json:"nodes"`
+				} `json:"inventoryLevels"`
+			} `json:"inventoryItem"`
+		}
+		if err := run(qItemLevels, map[string]any{"id": id}, "", &d); err != nil {
+			return 0, nil, err
+		}
+		if d.Item == nil || !d.Item.Tracked || d.Item.Variant == nil || !okGID(tVariant, d.Item.Variant.ID) {
+			continue // gone, untracked, or not a variant's item: nothing to observe
+		}
+		for _, n := range d.Item.Levels.Nodes {
+			if !okGID(tLocation, n.Location.ID) || len(n.Quantities) != 1 || n.Quantities[0].Quantity < 0 || !timeRe.MatchString(n.UpdatedAt) {
+				continue
+			}
+			obs = append(obs, observed(d.Item.Variant.ID, n.Location.ID, n.Quantities[0].Quantity, n.UpdatedAt))
+		}
+	}
+	if len(obs) > 0 {
+		if err := submitObserved(obs); err != nil {
+			return 0, nil, err
+		}
+	}
+	return len(obs), deferred, nil
+}

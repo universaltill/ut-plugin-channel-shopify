@@ -31,11 +31,17 @@ var allowedMutations = map[string]bool{
 	"OrderCancel": true, "RefundCreate": true,
 	// ut-docs#7358: a product create and its extra variants. Still no delete, no archive.
 	"ProductCreate": true, "VariantsBulkCreate": true,
+	// ut-docs#7848 (ADR-0243): a category is a MANUAL collection. Create one, add the product,
+	// and (only when the category changes) take the product out of the manual collection of the
+	// product type being replaced. The collection itself is never deleted or emptied.
+	"CollectionCreate": true, "CollectionAddProducts": true, "CollectionRemoveProducts": true,
 }
 
 // destructiveNames are the only mutations whose text may mention removing,
 // cancelling or refunding; every other mutation naming one is a finding.
-var destructiveNames = map[string]bool{"OrderCancel": true, "RefundCreate": true}
+var destructiveNames = map[string]bool{"OrderCancel": true, "RefundCreate": true,
+	// ADR-0243: membership leaves only in a category move, never a collection delete.
+	"CollectionRemoveProducts": true}
 
 // exercise drives every ask the adapter has, with good and hostile input.
 func exercise(e *env) {

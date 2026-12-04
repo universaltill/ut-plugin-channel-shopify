@@ -129,8 +129,15 @@ func webhook(ev channel.Event) (any, error) {
 		}
 		out.ResourceIDs = []string{b.ID}
 	}
-	if out.Event == channel.EventProductChanged {
+	if out.Event == channel.EventProductChanged && topic != "inventory_levels/update" {
 		gid, err := productIDFromBody(in.Body)
+		if err != nil {
+			return nil, err
+		}
+		out.ResourceIDs = []string{gid}
+	}
+	if topic == "inventory_levels/update" {
+		gid, err := inventoryItemIDFromBody(in.Body)
 		if err != nil {
 			return nil, err
 		}
@@ -172,6 +179,24 @@ func productIDFromBody(body []byte) (string, error) {
 	}
 	gid := "gid://shopify/Product/" + string(b.ID)
 	if !numericIDRe.Match(b.ID) || !okGID(tProduct, gid) {
+		return "", bad
+	}
+	return gid, nil
+}
+
+// inventoryItemIDFromBody reads from an inventory_levels/update body ONLY the
+// inventory item's id (numeric), as a typed gid (ADR-0243). The quantity in the
+// body is never used: the item's levels are re-read from Shopify.
+func inventoryItemIDFromBody(body []byte) (string, error) {
+	bad := errors.New("body is not an inventory webhook of this channel")
+	var b struct {
+		ID json.RawMessage `json:"inventory_item_id"`
+	}
+	if json.Unmarshal(body, &b) != nil || !numericIDRe.Match(b.ID) {
+		return "", bad
+	}
+	gid := "gid://shopify/InventoryItem/" + string(b.ID)
+	if !okGID(tInvItem, gid) {
 		return "", bad
 	}
 	return gid, nil
@@ -238,6 +263,10 @@ func webhookEvent(topic string) string {
 	case "orders/create", "orders/updated":
 		return channel.EventOrderChanged
 	case "products/create", "products/update", "products/delete":
+		return channel.EventProductChanged
+	case "inventory_levels/update":
+		// The SDK has no stock event: the neutral event stays "product_changed" and the
+		// resource id's type (InventoryItem) says what to re-read (ADR-0243).
 		return channel.EventProductChanged
 	case "app/uninstalled":
 		return channel.EventUninstalled

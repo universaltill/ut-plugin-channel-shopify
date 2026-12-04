@@ -31,6 +31,8 @@ var registrable = map[string]string{
 	"products/create": "PRODUCTS_CREATE",
 	"products/update": "PRODUCTS_UPDATE",
 	"products/delete": "PRODUCTS_DELETE",
+	// ADR-0243: the stock doorbell. The body names the inventory item; the levels are re-read.
+	"inventory_levels/update": "INVENTORY_LEVELS_UPDATE",
 }
 
 const (
@@ -42,6 +44,10 @@ const (
 )
 
 var webhookInclude = []string{"id", "admin_graphql_api_id", "updated_at"}
+
+// webhookIncludeStock is the least the stock doorbell needs: the inventory item
+// (an inventory_levels/update body has no product id).
+var webhookIncludeStock = []string{"inventory_item_id", "location_id", "updated_at"}
 
 // callbackRe is the shape of the host's hook address: https, a plain host, no
 // userinfo, query or fragment, and a path under /hooks/channel/ of non-empty
@@ -180,6 +186,9 @@ func ensureTopic(topic, url string, subs []whSub) channel.TopicState {
 		m := map[string]any{"callbackUrl": url, "format": "JSON"}
 		if withFields {
 			m["includeFields"] = webhookInclude
+			if topic == "inventory_levels/update" {
+				m["includeFields"] = webhookIncludeStock
+			}
 		}
 		return m
 	}
