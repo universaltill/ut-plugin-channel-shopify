@@ -229,7 +229,8 @@ type Shop struct {
 	colls                             []*fakeColl
 	collSeq                           int
 	refuseColl                        bool
-	failJob                           bool // the next cancel job ends done without cancelling
+	catMeta                           map[string]string // product id -> unitill.category_path (category.go)
+	failJob                           bool              // the next cancel job ends done without cancelling
 	jobs                              map[string]*cancelJob
 	pending                           map[string]string // order id -> job id of a cancel still running
 	hooks                             map[string]func() // operation -> run once, just before the next such mutation

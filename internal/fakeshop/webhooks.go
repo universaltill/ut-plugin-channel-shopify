@@ -75,7 +75,7 @@ func (s *Shop) opProductsByID(req gqlRequest) obj {
 		for _, p := range s.products {
 			if p.ID == id {
 				found = obj{"id": p.ID, "title": p.Title, "description": p.Desc, "descriptionHtml": htmlOf(p), "status": p.Status, "updatedAt": p.UpdatedAt,
-					"productType": p.ProductType, "category": taxonomyJSON(p), "collections": collectionsJSON(p), "featuredMedia": featuredJSON(p), "tags": tagsJSON(p),
+					"productType": p.ProductType, "category": taxonomyJSON(p), "collections": s.collectionsJSON(p), "catMeta": s.catMetaJSON(p.ID), "featuredMedia": featuredJSON(p), "tags": tagsJSON(p),
 					"variants": s.variantPage(p, s.num(req, "vfirst", 50), "")}
 			}
 		}

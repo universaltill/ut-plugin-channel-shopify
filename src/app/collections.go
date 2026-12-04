@@ -28,6 +28,9 @@ type collRef struct {
 	Managed *struct {
 		Value string `json:"value"`
 	} `json:"managed"` // metafield unitill.managed: the plugin made this collection
+	Count *struct {
+		Count int `json:"count"`
+	} `json:"productsCount"` // members; a rename is only provable for a one-member collection (category.go)
 }
 
 // ours: a manual collection this plugin created itself (it carries the marker).
@@ -113,7 +116,7 @@ func ensureCollection(title, key string) (string, *channel.Ack) {
 		} `json:"collectionCreate"`
 	}
 	// No Idempotency-Key: a repeat finds the collection by title.
-	if err := run(qCollectionCreate, map[string]any{"input": map[string]any{"title": title, "metafields": []any{
+	if err := run(qCollectionCreate, map[string]any{"collection": map[string]any{"title": title, "metafields": []any{
 		map[string]any{"namespace": imgNamespace, "key": collKey, "type": "single_line_text_field", "value": collMarker}}}}, "", &r); err != nil {
 		a := failFor(err)
 		return "", &a

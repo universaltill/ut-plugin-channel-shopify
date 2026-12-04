@@ -27,7 +27,8 @@ func TestCategoryChangeOverwritesTypeAndMovesToTheNewCollection(t *testing.T) {
 	e := newEnv(t, fakeshop.Options{})
 	p, v := singleProduct(t, e)
 	e.shop.SetCategory(p, "Mugs", "", "Mugs", "Gifts")
-	e.shop.AddManagedCollection("Mugs") // one the plugin made: the move may leave it
+	e.shop.SetCategory(e.shop.ProductIDs()[3], "Mugs", "", "Mugs") // a second member: a move, not a rename (ut-docs#7848)
+	e.shop.AddManagedCollection("Mugs")                            // one the plugin made: the move may leave it
 	a := e.outbox(catOp("k1", v, `["Kitchen","Cups"]`, `["Kitchen","Mugs"]`, earlier))["k1"]
 	if a.Error != nil || a.ExternalID != v {
 		t.Fatalf("ack %+v", a)

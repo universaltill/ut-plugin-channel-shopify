@@ -76,15 +76,15 @@ type gqlVariants struct {
 
 // gqlCategorised is what a product says about its category (ut-docs#4944).
 type gqlCategorised struct {
-	ProductType string `json:"productType"`
-	Category    *struct {
-		Name string `json:"name"`
-	} `json:"category"`
+	ProductType string       `json:"productType"`
+	Category    *gqlTaxonomy `json:"category"`
 	Collections struct {
-		Nodes []struct {
-			Title string `json:"title"`
-		} `json:"nodes"`
+		Nodes []collNode `json:"nodes"`
 	} `json:"collections"`
+	// Meta is the product metafield unitill.category_path (ut-docs#7848).
+	Meta *struct {
+		Value string `json:"value"`
+	} `json:"catMeta"`
 }
 
 // single is the ONE category a till item has (ut-docs#4944): the merchant's
@@ -167,7 +167,7 @@ func importCatalogue(channel.Event) (any, error) {
 func importProducts(st *importStats) (finished bool, err error) {
 	next := cursor(curProducts, cursorRe)
 	for pages := 0; pages < maxProductPages && spent.cost < importCostBudget; pages++ {
-		vars := map[string]any{"first": productPage, "vfirst": variantPage}
+		vars := withCatMeta(map[string]any{"first": productPage, "vfirst": variantPage})
 		if next != "" {
 			vars["after"] = next
 		}
@@ -249,7 +249,7 @@ func fetchProducts(ids []string) (read int, deferred []string, err error) {
 			Shop  shopInfo      `json:"shop"`
 			Nodes []*gqlProduct `json:"nodes"`
 		}
-		if err := run(qProductsByID, map[string]any{"ids": batch, "vfirst": variantPage}, "", &d); err != nil {
+		if err := run(qProductsByID, withCatMeta(map[string]any{"ids": batch, "vfirst": variantPage}), "", &d); err != nil {
 			return read, nil, err
 		}
 		if !curRe.MatchString(d.Shop.Currency) {
@@ -361,9 +361,7 @@ func mapProduct(p *gqlProduct, shop shopInfo) (outListing, string) {
 	} else if p.Featured != nil {
 		add(*p.Featured)
 	}
-	if c := p.single(); c != "" {
-		l.CategoryPath = []string{c}
-	}
+	pickCategory(p.gqlCategorised).apply(&l.Listing)
 	for _, v := range p.Variants.Nodes {
 		price, ok := parseMoney(v.Price, shop.Currency)
 		if !okGID(tVariant, v.ID) || !ok {
