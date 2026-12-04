@@ -35,7 +35,7 @@ const (
 	askCostBudget = 1500
 	askCostCap    = 1800
 	// productFetchBudget stops a product re-read (the doorbell, ut-docs#7084)
-	// from starting another batch: five batches of productsPerRead (5 x 912 points).
+	// from starting another batch: six batches of productsPerRead (6 x 747 points).
 	productFetchBudget = 4600
 	// importCostBudget is a points sum kept for the 5 minute deadline.
 	importCostBudget = 9000
@@ -58,10 +58,11 @@ const (
 	// reads what its budget allows and defers the rest to the tick sweep.
 	maxFetchIDs = 250
 	// productsPerRead is how many named products one ProductsByID request
-	// carries; with variantPage variants and the 50 collection titles each
-	// (ut-docs#7870: 228 points a product) it stays under 1,000 points. It was 5
-	// before the collections were read.
-	productsPerRead = 4
+	// carries; with variantPage variants, the category read (ut-docs#7848) and
+	// the 50 collection titles each (ut-docs#7870): 249 points a product, 747 a
+	// request, well under 1,000 points (4 would be 996). It was 5 before the
+	// collections were read.
+	productsPerRead = 3
 )
 
 // spent counts what the current ask has used: requests, host calls

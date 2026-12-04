@@ -185,7 +185,7 @@ func (s *Shop) dispatch(req gqlRequest) (any, string) {
 				return obj{"productVariant": obj{"id": v.ID, "product": nil, "price": v.Price}}, ""
 			}
 			return obj{"productVariant": obj{"id": v.ID, "sku": v.SKU, "barcode": nullIfEmpty(v.Barcode), "product": obj{"id": pr.ID, "description": pr.Desc, "descriptionHtml": htmlOf(*pr), "title": pr.Title, "status": pr.Status, "updatedAt": pr.UpdatedAt, "variantsCount": obj{"count": len(pr.Variants)},
-				"productType": pr.ProductType, "category": taxonomyJSON(*pr), "collections": collectionsJSON(req, *pr), "tags": tagsJSON(*pr)}, "price": v.Price}}, ""
+				"productType": pr.ProductType, "category": taxonomyJSON(*pr), "collections": s.collectionsJSON(*pr), "catMeta": s.catMetaJSON(pr.ID), "tags": tagsJSON(*pr)}, "price": v.Price}}, ""
 		}
 		return obj{"productVariant": nil}, ""
 	case "ProductType":
@@ -220,6 +220,8 @@ func (s *Shop) dispatch(req gqlRequest) (any, string) {
 		return s.opCollectionAdd(req), ""
 	case "CollectionRemoveProducts":
 		return s.opCollectionRemove(req), ""
+	case "CollectionUpdate":
+		return s.opCollectionUpdate(req), ""
 	case "ItemLevels":
 		return s.opItemLevels(req), ""
 	case "FulfilmentOrders":
@@ -304,7 +306,7 @@ func (s *Shop) opProducts(req gqlRequest) obj {
 			id = "gid://shopify/Product/../../admin"
 		}
 		nodes = append(nodes, obj{"id": id, "title": title, "description": p.Desc, "descriptionHtml": htmlOf(p), "status": p.Status, "updatedAt": p.UpdatedAt,
-			"productType": p.ProductType, "category": taxonomyJSON(p), "collections": collectionsJSON(req, p), "featuredMedia": featuredJSON(p), "tags": tagsJSON(p),
+			"productType": p.ProductType, "category": taxonomyJSON(p), "collections": s.collectionsJSON(p), "catMeta": s.catMetaJSON(p.ID), "allCollections": allCollectionsJSON(req, p), "featuredMedia": featuredJSON(p), "tags": tagsJSON(p),
 			"variants": s.variantPage(p, s.num(req, "vfirst", 50), "")})
 	}
 	return obj{"shop": shop, "products": obj{"pageInfo": pi(more, ec), "nodes": nodes}}
@@ -802,22 +804,16 @@ func (s *Shop) SetOptions(variantID string, opts [][2]string) {
 	}
 }
 
-func taxonomyJSON(p product) any {
-	if p.Taxonomy == "" {
-		return nil
-	}
-	return obj{"name": p.Taxonomy}
-}
+// allCollFirstRe reads the page size a product query asks allCollections for.
+var allCollFirstRe = regexp.MustCompile(`\ballCollections: collections\(first: (\d+)\)`)
 
-// collFirstRe reads the page size a product query asks its collections for.
-var collFirstRe = regexp.MustCompile(`\bcollections\(first: (\d+)\)`)
-
-// collectionsJSON answers a product's collections(first: N) { nodes { title } }
-// (ut-docs#7870): the first N titles in the shop's order, N as the query asks
-// (1 for the price push's read, 50 for the import), never more than Shopify's 250.
-func collectionsJSON(req gqlRequest, p product) obj {
-	first := 1
-	if m := collFirstRe.FindStringSubmatch(req.Query); m != nil {
+// allCollectionsJSON answers a product's allCollections: collections(first: N)
+// { nodes { title } } (ut-docs#7870): the first N titles in the shop's order, N
+// as the query asks (50 for the import and the doorbell re-read), never more
+// than Shopify's 250. The category read (collectionsJSON, category.go) is apart.
+func allCollectionsJSON(req gqlRequest, p product) obj {
+	first := 0
+	if m := allCollFirstRe.FindStringSubmatch(req.Query); m != nil {
 		first, _ = strconv.Atoi(m[1])
 	}
 	first = min(max(first, 0), 250)
@@ -998,6 +994,12 @@ func (s *Shop) opMetafieldsSet(req gqlRequest) obj {
 		in = append(in, struct{ Owner, Namespace, Key, Type, Value string }{r["ownerId"], r["namespace"], r["key"], r["type"], r["value"]})
 	}
 	for _, m := range in {
+		if m.Namespace == "unitill" && m.Key == "category_path" { // ut-docs#7848, category.go
+			if !s.setCatMeta(m.Owner, m.Type, m.Value) {
+				return obj{"metafieldsSet": obj{"userErrors": []obj{{"field": []string{"metafields"}, "code": "INVALID_VALUE"}}}}
+			}
+			continue
+		}
 		if m.Namespace != "unitill" || (m.Key != "image_sha256" && m.Key != "image_media_id" && m.Key != "gallery_shas") || m.Type != "single_line_text_field" {
 			return obj{"metafieldsSet": obj{"userErrors": []obj{{"field": []string{"metafields"}, "code": "INVALID_TYPE"}}}}
 		}

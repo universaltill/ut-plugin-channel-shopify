@@ -66,9 +66,9 @@ if cap.get("items") != "both": errs.append("capabilities.items must be 'both': t
 # Whatever is declared must also be a subset of the till's allowed list (scripts/check-push-fields.sh, run at the end).
 # 0.10.0 (ut-docs#7848, ADR-0243) adds "category_path": a category change in Universal Till overwrites productType and moves the
 # product to the leaf's manual collection (the till validator already allows it).
-# 0.11.0 (ut-docs#7870, ADR-0245) adds "tags": the item's tags become add-only membership of manual collections (the cloud
+# 0.12.0 (ut-docs#7870, ADR-0245) adds "tags": the item's tags become add-only membership of manual collections (the cloud
 # sends them only with its switch channel_tags_outbound_enabled on; the till and cloud validators must allow the token first).
-if c.get("push_fields") != ["price", "name", "description", "sku", "barcodes", "image", "category_path", "tags"]: errs.append('channel.push_fields must be ["price","name","description","sku","barcodes","image","category_path","tags"]: the adapter pushes exactly these (compare_at is not pushed; image since 0.9.1, ADR-0212; category_path since 0.10.0, ADR-0243; tags since 0.11.0, ut-docs#7870), so any other list re-queues no-op upserts or loops')
+if c.get("push_fields") != ["price", "name", "description", "sku", "barcodes", "image", "category_path", "tags"]: errs.append('channel.push_fields must be ["price","name","description","sku","barcodes","image","category_path","tags"]: the adapter pushes exactly these (compare_at is not pushed; image since 0.9.1, ADR-0212; category_path since 0.10.0, ADR-0243; tags since 0.12.0, ut-docs#7870), so any other list re-queues no-op upserts or loops')
 if cap.get("categories") != "both": errs.append("capabilities.categories must be 'both' (0.10.0: category in via productType/collection, out via category_path, ADR-0243)")
 if "inventory_levels/update" not in (c.get("webhooks") or {}).get("topics", []): errs.append("webhooks.topics must declare inventory_levels/update (0.10.0 stock doorbell, ADR-0243)")
 # ut-docs#7084 (0.8.0): inbound images are gated on capabilities.images = pull (never on push_fields), and the product

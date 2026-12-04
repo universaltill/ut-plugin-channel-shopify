@@ -1,7 +1,7 @@
 {
   "id": "com.universaltill.channel-shopify",
   "name": "Shopify",
-  "version": "0.11.0",
+  "version": "0.12.0",
   "description": "Connects a Shopify store to Universal Till: imports its products and variants, sends price and stock changes to the store, brings its orders into Universal Till and reports shipments with tracking back to Shopify, cancels orders and refunds order lines there when you do so in Universal Till, and creates the products you send from Universal Till (as drafts by default, with their stock, pictures and category), keeps the category in step with the product type and a collection, imports the other collections of a product as item tags and adds a product to the collection named like each of its tags (it never takes a product out of a collection), tells Universal Till when the store's stock changes, linking an existing product with the same SKU or barcode instead of making a second one. Nothing in the store is ever deleted. It runs only in the Universal Till cloud.",
   "author": "Universal Till",
   "website": "https://universaltill.com",

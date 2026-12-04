@@ -355,6 +355,7 @@ func (s *Shop) opProductCreate(req gqlRequest) obj {
 		mnodes = []obj{}
 	}
 	s.products = append(s.products, p)
+	s.createMetafields(req, p.ID) // category.go
 	s.acts["create:"+p.ID]++
 	s.acts["createmedia:"+p.ID] += len(media)
 	return obj{"productCreate": obj{"product": obj{"id": p.ID, "updatedAt": p.UpdatedAt, "variants": obj{"nodes": []obj{{"id": v.ID}}}, "media": obj{"nodes": mnodes}}, "userErrors": []obj{}}}

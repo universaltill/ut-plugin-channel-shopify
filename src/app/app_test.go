@@ -380,10 +380,10 @@ func TestImportStopsInsideTheBudgetAndResumesFromTheCursor(t *testing.T) {
 	if err := json.Unmarshal(e.ask(channel.AskImport, struct{}{}), &ans); err != nil {
 		t.Fatal(err)
 	}
-	// The cost budget (not the page cap) ends the ask: 912 requested points a
-	// page (ut-docs#7870: the 50 collection titles a product added 200), so
-	// ceil(9000/912) = 10 pages of 4 products = 40.
-	if want := int64(40); app.ImportCostBudget != 9000 || ans.Done || ans.Imported != want {
+	// The cost budget (not the page cap) ends the ask: 747 requested points a
+	// page of 3 products (ut-docs#7848 category read + ut-docs#7870 50 collection
+	// titles: 249 a product), so ceil(9000/747) = 13 pages of 3 products = 39.
+	if want := int64(39); app.ImportCostBudget != 9000 || ans.Done || ans.Imported != want {
 		t.Fatalf("first ask %+v, want %d imported and not done", ans, want)
 	}
 	if e.em.HTTPCalls() > conformance.MaxHTTPCallsPerAsk {

@@ -8,7 +8,7 @@ import (
 // Collections (ut-docs#7848, ADR-0243). A product's membership is the title list
 // product.Collections (the order Shopify lists them); a collection record gives
 // the title an id and says whether it is a smart (rule-based) one, which refuses
-// writes. Names follow the Admin API 2026-10 docs (collectionCreate(input:),
+// writes. Names follow the Admin API 2026-10 docs (collectionCreate(collection:),
 // collectionAddProducts, collectionRemoveProducts: deprecated there, still served).
 
 type fakeColl struct {
@@ -113,7 +113,7 @@ func (s *Shop) opProductCollections(req gqlRequest) obj {
 		if s.products[i].ID == s.str(req, "id") {
 			nodes := []obj{}
 			for _, t := range s.products[i].Collections {
-				nodes = append(nodes, collJSON(s.ensureKnown(t)))
+				nodes = append(nodes, s.collJSONc(s.ensureKnown(t)))
 			}
 			return obj{"node": obj{"collections": obj{"nodes": nodes}}}
 		}
@@ -131,7 +131,7 @@ func (s *Shop) opCollectionFind(req gqlRequest) obj {
 			continue
 		}
 		if strings.Contains(strings.ToLower(c.Title), strings.ToLower(want)) { // fuzzy like the real search
-			hits = append(hits, collJSON(c))
+			hits = append(hits, s.collJSONc(c))
 		}
 	}
 	start := 0 // the cursor is the index of the first node of the page
@@ -154,7 +154,7 @@ func (s *Shop) opCollectionCreate(req gqlRequest) obj {
 			Value     string `json:"value"`
 		} `json:"metafields"`
 	}
-	s.vars(req, "input", &in)
+	s.vars(req, "collection", &in)
 	if strings.TrimSpace(in.Title) == "" || len([]rune(in.Title)) > 255 || s.refuseColl {
 		return obj{"collectionCreate": obj{"collection": nil, "userErrors": []obj{{"field": []string{"title"}}}}}
 	}

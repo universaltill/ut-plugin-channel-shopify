@@ -7,9 +7,9 @@ set -euo pipefail
 m="${1:-$(dirname "$0")/../manifest.json}"
 python3 - "$m" <<'PY'
 import json, sys
-# "tags" (ut-docs#7870, plugin 0.11.0, ADR-0245): the till validator (universal-till internal/plugins/manifest_channel.go)
+# "tags" (ut-docs#7870, plugin 0.12.0, ADR-0245): the till validator (universal-till internal/plugins/manifest_channel.go)
 # and the cloud validator (ut-cloud pkg/manifest/channel.go) gain it in the item-tags core and cloud batches of the same
-# card; neither was on its main branch on 2026-12-04. Release 0.11.0 only after BOTH are released: the first till
+# card; neither was on its main branch on 2026-12-04. Release 0.12.0 only after BOTH are released: the first till
 # release that lists it is the manifest's min_pos_version (0.36.10 planned; keep the two in step).
 ALLOWED = ["name", "description", "sku", "barcodes", "price", "compare_at", "category_path", "image", "tags"]
 m = json.load(open(sys.argv[1]))

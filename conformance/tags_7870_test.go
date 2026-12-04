@@ -14,7 +14,7 @@ import (
 )
 
 // tagRules is the Shopify-specific rule for a manifest whose push_fields lists
-// "tags" (0.11.0, ut-docs#7870): an imported listing carries the additive
+// "tags" (0.12.0, ut-docs#7870): an imported listing carries the additive
 // `collections` key, and a listing.upsert whose payload carries `tags` is
 // accepted (acked with the variant gid) with no write but a collection create
 // and a collection add: never a removal, never a delete, never a product write.

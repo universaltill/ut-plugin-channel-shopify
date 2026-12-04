@@ -103,7 +103,7 @@ func categoryName(s string) string {
 // 1,000-point single-query limit; the per-ask budgets (budget.go) bound how
 // much of that an ask may spend.
 const (
-	productPage     = 4
+	productPage     = 3 // 3 x 249 points (queries.go qProducts); 4 would be 996
 	variantPage     = 50
 	maxVariants     = 100 // manifest limits.max_variants
 	maxOptions      = 3   // manifest limits.max_options

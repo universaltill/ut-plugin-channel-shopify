@@ -539,7 +539,7 @@ func (r productRead) single() bool {
 // updatedAt, so deciding after the first write would see "Shopify is newer".
 func readVariant(variant string) (productRead, *channel.Ack) {
 	var cur productRead
-	if err := run(qVariantPrice, map[string]any{"id": variant}, "", &cur); err != nil {
+	if err := run(qVariantPrice, withCatMeta(map[string]any{"id": variant}), "", &cur); err != nil {
 		a := failFor(err)
 		return cur, &a
 	}
@@ -810,6 +810,10 @@ func listingUpsert(op channel.OutboxOp) channel.Ack {
 			}
 		}
 	}
+	cat := planCategory(catWrite, chCat, wantType, p.CategoryPath, pr.gqlCategorised, writeType, moveColl) // ut-docs#7848
+	if cat.Reparent {
+		writeType, moveColl = false, false // same leaf: only the metafield changes
+	}
 	now, priceOK := parseMoney(cur.Variant.Price, want.Currency)
 	writePrice := pushPrice && (!priceOK || now != want.PriceMinor)
 	if writePrice && !legacy {
@@ -885,7 +889,7 @@ func listingUpsert(op channel.OutboxOp) channel.Ack {
 			in[kStatus] = st
 		}
 	}
-	if !writeVariant && len(in) == 1 && !moveColl && !tagWrite {
+	if !writeVariant && len(in) == 1 && !moveColl && !tagWrite && cat.Meta == "" {
 		logFieldsIgnored(op)
 		return channel.Ack{ExternalID: op.ExternalID} // already there: no write
 	}
@@ -932,6 +936,11 @@ func listingUpsert(op channel.OutboxOp) channel.Ack {
 			hostLog(channel.LevelWarn, "listing.category_rejected", nil)
 		}
 	}
+	if cat.Meta != "" {
+		if bad := writeMetaPath(pr.ID, op.ID, p.CategoryPath); bad != nil && bad.Error != nil && bad.Error.Retryable {
+			return *bad
+		}
+	}
 	if moveColl {
 		// A collection the item still has as a TAG is never left (ut-docs#7870): the
 		// move is then add-only, whatever the changed map says about tags.
@@ -943,7 +952,7 @@ func listingUpsert(op channel.OutboxOp) channel.Ack {
 				moveFrom = ""
 			}
 		}
-		if bad := moveCollection(pr.ID, moveFrom, wantType, op.ID); bad != nil {
+		if bad := moveOrRename(pr.ID, moveFrom, wantType, op.ID); bad != nil {
 			if bad.Error != nil && bad.Error.Retryable {
 				return *bad // the type is written; the repeat finds nothing to change but the collection
 			}

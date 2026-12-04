@@ -28,7 +28,7 @@ import (
 //
 // customerRe matches the selection of the customer object in any spelling.
 var (
-	bareCategoryRe     = regexp.MustCompile(`\bcategory\s*[^{\s(]`)
+	bareCategoryRe     = regexp.MustCompile(`\bcategory\b\s*[^{\s(]`)
 	collectionsNoArgRe = regexp.MustCompile(`\bcollections\s*\{`)
 	userErrCodeRe      = regexp.MustCompile(`userErrors\s*\{[^}]*\bcode\b`)
 )

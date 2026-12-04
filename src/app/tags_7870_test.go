@@ -47,13 +47,13 @@ func importedWire(e *env) (map[string]listingWire, map[string]map[string]json.Ra
 func TestImportListsAllCollectionsNotOnlyFirst(t *testing.T) {
 	e := newEnv(t, fakeshop.Options{})
 	ids := e.shop.ProductIDs()
-	e.shop.SetCategory(ids[0], "", "", "Shirts", "Sale", "Summer 2026") // no type: the first collection is the category
+	e.shop.SetCategory(ids[0], "", "", "Shirts", "Sale", "Summer 2026") // no type: the first manual collection BY TITLE is the category (ADR-0244)
 	e.shop.SetCategory(ids[1], "Tees", "", "Shirts", "Sale", "Summer 2026")
 	e.shop.SetCategory(ids[2], "", "")
 	got, raws := importedWire(e)
 	all := []string{"Shirts", "Sale", "Summer 2026"} // Shopify's order
-	if g := got[ids[0]]; !reflect.DeepEqual(g.Collections, all) || !reflect.DeepEqual(g.CategoryPath, []string{"Shirts"}) {
-		t.Errorf("product 1: collections %v category %v, want %v and [Shirts]", g.Collections, g.CategoryPath, all)
+	if g := got[ids[0]]; !reflect.DeepEqual(g.Collections, all) || !reflect.DeepEqual(g.CategoryPath, []string{"Sale"}) {
+		t.Errorf("product 1: collections %v category %v, want %v and [Sale]", g.Collections, g.CategoryPath, all)
 	}
 	if g := got[ids[1]]; !reflect.DeepEqual(g.Collections, all) || !reflect.DeepEqual(g.CategoryPath, []string{"Tees"}) {
 		t.Errorf("product 2: collections %v category %v, want %v and [Tees] (the product type still decides)", g.Collections, g.CategoryPath, all)
@@ -70,7 +70,7 @@ func TestImportCollectionsClippedAndCapped(t *testing.T) {
 		nodes = append(nodes, fmt.Sprintf(`{"title":"C%02d"}`, i))
 	}
 	js := `{"id":"gid://shopify/Product/1","title":"T","status":"ACTIVE","updatedAt":"2026-10-24T00:00:00Z","productType":"",` +
-		`"collections":{"nodes":[` + strings.Join(nodes, ",") + `]},` +
+		`"allCollections":{"nodes":[` + strings.Join(nodes, ",") + `]},` +
 		`"variants":{"pageInfo":{"hasNextPage":false},"nodes":[{"id":"gid://shopify/ProductVariant/1","updatedAt":"2026-10-24T00:00:00Z","price":"1.00","taxable":true}]}}`
 	out, reason := app.MapProductJSON(js, true)
 	if reason != "" {
@@ -106,10 +106,11 @@ func TestImportReadsFiftyCollectionsOfAProductFromTheShop(t *testing.T) {
 	if n := len(got[id].Collections); n != 50 || got[id].Collections[49] != "C49" {
 		t.Errorf("%d collections, want 50 ending in C49", n)
 	}
-	// The price push's own read still asks for the first collection only.
+	// The price push's own read keeps the category read only (ut-docs#7848: ten
+	// collections by title), never the fifty of the import.
 	for _, q := range app.AllQueries() {
-		if strings.Contains(q, "query VariantPrice") && !strings.Contains(q, "collections(first: 1)") {
-			t.Errorf("VariantPrice must keep collections(first: 1)")
+		if strings.Contains(q, "query VariantPrice") && (!strings.Contains(q, "collections(first: 10, sortKey: TITLE)") || strings.Contains(q, "allCollections")) {
+			t.Errorf("VariantPrice must keep collections(first: 10, sortKey: TITLE) and not read allCollections")
 		}
 	}
 }
