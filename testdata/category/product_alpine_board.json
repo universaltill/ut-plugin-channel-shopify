@@ -1,0 +1,4 @@
+{"id":"gid://shopify/Product/101","title":"Alpine Board","productType":"Boards",
+ "category":{"name":"Snowboards","fullName":"Sporting Goods > Outdoor Recreation > Snowboarding > Snowboards"},
+ "collections":{"nodes":[{"title":"Winter","ruleSet":null},{"title":"Sale","ruleSet":null},{"title":"Auto Smart","ruleSet":{"appliedDisjunctively":false}}]},
+ "catMeta":null}

@@ -612,6 +612,9 @@ func createProduct(op channel.OutboxOp, p createPayload, tag string) (*ours, *ch
 		if c := categoryName(p.CategoryPath[n-1]); c != "" {
 			in[kProductType] = c
 		}
+		if mf, ok := createMetaPath(p.CategoryPath); ok { // ut-docs#7848: the full path rides on the create
+			in["metafields"] = mf
+		}
 	}
 	if len(p.Options) > 0 {
 		var opts []map[string]any
@@ -771,6 +774,11 @@ func createExtras(op channel.OutboxOp, p createPayload, m *ours) *channel.Ack {
 		if c := categoryName(p.CategoryPath[n-1]); c != "" {
 			if a := soft(addToCollection(m.productID, c, op.ID, m.fresh), "collection"); a != nil {
 				return a
+			}
+			if !m.fresh { // a fresh product got the metafield in its productCreate
+				if a := soft(writeMetaPath(m.productID, op.ID, p.CategoryPath), "category_metafield"); a != nil {
+					return a
+				}
 			}
 		}
 	}

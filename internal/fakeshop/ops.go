@@ -185,7 +185,7 @@ func (s *Shop) dispatch(req gqlRequest) (any, string) {
 				return obj{"productVariant": obj{"id": v.ID, "product": nil, "price": v.Price}}, ""
 			}
 			return obj{"productVariant": obj{"id": v.ID, "sku": v.SKU, "barcode": nullIfEmpty(v.Barcode), "product": obj{"id": pr.ID, "description": pr.Desc, "descriptionHtml": htmlOf(*pr), "title": pr.Title, "status": pr.Status, "updatedAt": pr.UpdatedAt, "variantsCount": obj{"count": len(pr.Variants)},
-				"productType": pr.ProductType, "category": taxonomyJSON(*pr), "collections": collectionsJSON(*pr), "tags": tagsJSON(*pr)}, "price": v.Price}}, ""
+				"productType": pr.ProductType, "category": taxonomyJSON(*pr), "collections": s.collectionsJSON(*pr), "catMeta": s.catMetaJSON(pr.ID), "tags": tagsJSON(*pr)}, "price": v.Price}}, ""
 		}
 		return obj{"productVariant": nil}, ""
 	case "ProductType":
@@ -220,6 +220,8 @@ func (s *Shop) dispatch(req gqlRequest) (any, string) {
 		return s.opCollectionAdd(req), ""
 	case "CollectionRemoveProducts":
 		return s.opCollectionRemove(req), ""
+	case "CollectionUpdate":
+		return s.opCollectionUpdate(req), ""
 	case "ItemLevels":
 		return s.opItemLevels(req), ""
 	case "FulfilmentOrders":
@@ -304,7 +306,7 @@ func (s *Shop) opProducts(req gqlRequest) obj {
 			id = "gid://shopify/Product/../../admin"
 		}
 		nodes = append(nodes, obj{"id": id, "title": title, "description": p.Desc, "descriptionHtml": htmlOf(p), "status": p.Status, "updatedAt": p.UpdatedAt,
-			"productType": p.ProductType, "category": taxonomyJSON(p), "collections": collectionsJSON(p), "featuredMedia": featuredJSON(p), "tags": tagsJSON(p),
+			"productType": p.ProductType, "category": taxonomyJSON(p), "collections": s.collectionsJSON(p), "catMeta": s.catMetaJSON(p.ID), "featuredMedia": featuredJSON(p), "tags": tagsJSON(p),
 			"variants": s.variantPage(p, s.num(req, "vfirst", 50), "")})
 	}
 	return obj{"shop": shop, "products": obj{"pageInfo": pi(more, ec), "nodes": nodes}}
@@ -802,22 +804,6 @@ func (s *Shop) SetOptions(variantID string, opts [][2]string) {
 	}
 }
 
-func taxonomyJSON(p product) any {
-	if p.Taxonomy == "" {
-		return nil
-	}
-	return obj{"name": p.Taxonomy}
-}
-
-// collectionsJSON answers collections(first: 1): the first collection only.
-func collectionsJSON(p product) obj {
-	n := []obj{}
-	if len(p.Collections) > 0 {
-		n = append(n, obj{"title": p.Collections[0]})
-	}
-	return obj{"nodes": n}
-}
-
 // opProductType is productUpdate(product: {id, productType, title, status}).
 // It changes the fields that are present and nothing else; an unknown product
 // is a userError. A title must be 1..255 characters (Shopify refuses others).
@@ -985,6 +971,12 @@ func (s *Shop) opMetafieldsSet(req gqlRequest) obj {
 		in = append(in, struct{ Owner, Namespace, Key, Type, Value string }{r["ownerId"], r["namespace"], r["key"], r["type"], r["value"]})
 	}
 	for _, m := range in {
+		if m.Namespace == "unitill" && m.Key == "category_path" { // ut-docs#7848, category.go
+			if !s.setCatMeta(m.Owner, m.Type, m.Value) {
+				return obj{"metafieldsSet": obj{"userErrors": []obj{{"field": []string{"metafields"}, "code": "INVALID_VALUE"}}}}
+			}
+			continue
+		}
 		if m.Namespace != "unitill" || (m.Key != "image_sha256" && m.Key != "image_media_id" && m.Key != "gallery_shas") || m.Type != "single_line_text_field" {
 			return obj{"metafieldsSet": obj{"userErrors": []obj{{"field": []string{"metafields"}, "code": "INVALID_TYPE"}}}}
 		}

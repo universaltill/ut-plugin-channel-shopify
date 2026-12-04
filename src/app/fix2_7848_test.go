@@ -46,6 +46,7 @@ func TestCategoryMoveRetryAfterARetryableCollectionFailureStillCompletes(t *test
 	e := newEnv(t, fakeshop.Options{})
 	p, v := singleProduct(t, e)
 	e.shop.SetCategory(p, "Mugs", "", "Mugs")
+	e.shop.SetCategory(e.shop.ProductIDs()[3], "Mugs", "", "Mugs") // a second member: a move, not a rename (ut-docs#7848)
 	e.shop.AddManagedCollection("Mugs")
 	e.shop.FailNext("CollectionAddProducts", 1)
 	first := e.outbox(catOp("r1", v, `["Cups"]`, `["Mugs"]`, earlier))["r1"]

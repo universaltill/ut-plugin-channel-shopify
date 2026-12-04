@@ -50,7 +50,7 @@ const (
 	// productType, the standard category (an object: only its name is read)
 	// and the FIRST collection. collections needs first/last. Verified read-only
 	// against the Admin API 2026-10 (README rows).
-	fCategory = `productType category { name } collections(first: 1) { nodes { title } }`
+	fCategory = `productType category { name fullName } collections(first: 10, sortKey: TITLE) { nodes { title ruleSet { appliedDisjunctively } } } catMeta: metafield(namespace: $cns, key: $ckey) { value }`
 	// The product's primary image for the import: the first media (Product.featuredMedia,
 	// a Media; only a MediaImage has image { url }). Only its url and id are read.
 	fFeatured = `featuredMedia { id ... on MediaImage { image { url } } }`
@@ -215,14 +215,14 @@ var (
 		`currentAppInstallation { accessScopes { handle } } locations(first: 50) { nodes { id name ` + fLocationActive + ` } } ` +
 		`productsCount { count } ordersCount { count } }`}
 
-	qProducts = queryDef{Name: "Products", Cost: 710, Text: `query Products($first: Int!, $after: String, $vfirst: Int!) { ` +
+	qProducts = queryDef{Name: "Products", Cost: 710, Text: `query Products($first: Int!, $after: String, $vfirst: Int!, $cns: String!, $ckey: String!) { ` +
 		`shop { currencyCode taxesIncluded } products(first: $first, after: $after, sortKey: ID) { ` + pageInfo +
 		` nodes { ` + productFields + ` } } }`}
 
 	// qProductsByID re-reads named products in ONE request (the product
 	// doorbell, ut-docs#7084): the same fields as the import, so a re-read row
 	// equals an imported row. A node that is null is gone or not readable.
-	qProductsByID = queryDef{Name: "ProductsByID", Cost: 890, Text: `query ProductsByID($ids: [ID!]!, $vfirst: Int!) { ` +
+	qProductsByID = queryDef{Name: "ProductsByID", Cost: 890, Text: `query ProductsByID($ids: [ID!]!, $vfirst: Int!, $cns: String!, $ckey: String!) { ` +
 		`shop { currencyCode taxesIncluded } nodes(ids: $ids) { ... on Product { ` + productFields + ` } } }`}
 
 	// Webhook subscriptions (ut-docs#7084). webhookSubscriptions lists only
@@ -273,7 +273,7 @@ var (
 	qInventoryActivate = queryDef{Name: "InventoryActivate", Cost: 10, Mutation: true, Text: `mutation InventoryActivate($item: ID!, $loc: ID!, $key: String!) { ` +
 		`inventoryActivate(inventoryItemId: $item, locationId: $loc) ` + dIdempotent + ` { userErrors { field } } }`}
 
-	qVariantPrice = queryDef{Name: "VariantPrice", Cost: 6, Text: `query VariantPrice($id: ID!) { ` + mVariantLookup + ` }`}
+	qVariantPrice = queryDef{Name: "VariantPrice", Cost: 6, Text: `query VariantPrice($id: ID!, $cns: String!, $ckey: String!) { ` + mVariantLookup + ` }`}
 
 	qProductType = queryDef{Name: "ProductType", Cost: 10, Mutation: true, Text: `mutation ProductType($product: ProductUpdateInput!) { ` + mProductType + ` }`}
 
@@ -312,7 +312,7 @@ var (
 
 	// Collections (ut-docs#7848, ADR-0243). A category is a manual collection titled
 	// with the leaf. Written against shopify.dev Admin GraphQL 2026-10 (checked 2026-12-04):
-	// collectionCreate(input: CollectionInput!) with a title only (a manual collection has no
+	// collectionCreate(collection: CollectionCreateInput!) with a title only (a manual collection has no
 	// rule set), collectionAddProducts(id, productIds) and collectionRemoveProducts(id,
 	// productIds). All three are marked Deprecated there (collectionUpdate with sources is
 	// the successor) but still served: README "Verify first on the dev store". A rule-based
@@ -320,14 +320,19 @@ var (
 	// default; it is not published here. Membership is only ever ADDED, except the one
 	// move to a new leaf's collection (ADR-0243): a product leaves ONLY the manual
 	// collection titled like the product type this adapter is replacing.
-	fCollectionNode     = `id title ruleSet { appliedDisjunctively } managed: metafield(namespace: $ns, key: $key) { value }`
+	fCollectionNode     = `id title ruleSet { appliedDisjunctively } managed: metafield(namespace: $ns, key: $key) { value } productsCount { count }`
 	qProductCollections = queryDef{Name: "ProductCollections", Cost: 40, Text: `query ProductCollections($id: ID!, $ns: String!, $key: String!) { node(id: $id) { ... on Product { ` +
 		`collections(first: 50) { nodes { ` + fCollectionNode + ` } } } } }`}
 
 	qCollectionFind = queryDef{Name: "CollectionFind", Cost: 40, Text: `query CollectionFind($q: String!, $ns: String!, $key: String!, $after: String) { collections(first: 50, after: $after, query: $q) { nodes { ` + fCollectionNode + ` } pageInfo { hasNextPage endCursor } } }`}
 
-	qCollectionCreate = queryDef{Name: "CollectionCreate", Cost: 10, Mutation: true, Text: `mutation CollectionCreate($input: CollectionInput!) { ` +
-		`collectionCreate(input: $input) { collection { id } userErrors { field } } }`}
+	// ut-docs#7848: collectionCreate(collection: CollectionCreateInput!) and
+	// collectionUpdate(collection: CollectionUpdateInput!) (id, title) are the current
+	// forms; `input: CollectionInput` is deprecated. Verified on shopify.dev 2026-12-04.
+	qCollectionCreate = queryDef{Name: "CollectionCreate", Cost: 10, Mutation: true, Text: `mutation CollectionCreate($collection: CollectionCreateInput!) { ` +
+		`collectionCreate(collection: $collection) { collection { id } userErrors { field } } }`}
+	qCollectionUpdate = queryDef{Name: "CollectionUpdate", Cost: 10, Mutation: true, Text: `mutation CollectionUpdate($collection: CollectionUpdateInput!) { ` +
+		`collectionUpdate(collection: $collection) { collection { id } userErrors { field } } }`}
 
 	qCollectionAddProducts = queryDef{Name: "CollectionAddProducts", Cost: 10, Mutation: true, Text: `mutation CollectionAddProducts($id: ID!, $productIds: [ID!]!) { ` +
 		`collectionAddProducts(id: $id, productIds: $productIds) { collection { id } userErrors { field } } }`}

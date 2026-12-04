@@ -38,7 +38,8 @@ func TestImportTakesOneCategoryByTheAcceptedRule(t *testing.T) {
 	e.shop.SetCategory(ids[2], "  ", " ", "Summer", "Sale")
 	e.shop.SetCategory(ids[3], "", "")
 	got := importedListings(e)
-	for i, want := range [][]string{{"Shirts"}, {"Clothing Tops"}, {"Summer"}, nil} {
+	// ut-docs#7848: collections are read in title order (was: API order), so product 3 is Sale.
+	for i, want := range [][]string{{"Shirts"}, {"Clothing Tops"}, {"Sale"}, nil} {
 		if g := got[ids[i]].CategoryPath; fmt.Sprint(g) != fmt.Sprint(want) {
 			t.Errorf("product %d category %v, want %v", i+1, g, want)
 		}

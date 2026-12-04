@@ -34,7 +34,7 @@ var allowedMutations = map[string]bool{
 	// ut-docs#7848 (ADR-0243): a category is a MANUAL collection. Create one, add the product,
 	// and (only when the category changes) take the product out of the manual collection of the
 	// product type being replaced. The collection itself is never deleted or emptied.
-	"CollectionCreate": true, "CollectionAddProducts": true, "CollectionRemoveProducts": true,
+	"CollectionCreate": true, "CollectionUpdate": true, "CollectionAddProducts": true, "CollectionRemoveProducts": true,
 }
 
 // destructiveNames are the only mutations whose text may mention removing,
