@@ -74,6 +74,7 @@ type createPayload struct {
 	Description   string          `json:"description"`
 	PublishStatus string          `json:"publish_status"`
 	CategoryPath  []string        `json:"category_path"`
+	Tags          json.RawMessage `json:"tags"` // ut-docs#7870: item tags, written as collection membership only
 	Options       []createOption  `json:"options"`
 	Variants      []createVariant `json:"variants"`
 }
@@ -780,6 +781,13 @@ func createExtras(op channel.OutboxOp, p createPayload, m *ours) *channel.Ack {
 					return a
 				}
 			}
+		}
+	}
+	// Item tags (ut-docs#7870): add-only manual-collection membership, never the
+	// product's own tags (those hold only our ut:<cloud id> marker here).
+	if tags, _ := payloadTags(p.Tags); len(tags) > 0 {
+		if a := soft(addTags(m.productID, tags, op.ID), "tags"); a != nil {
+			return a
 		}
 	}
 	var stocked []int

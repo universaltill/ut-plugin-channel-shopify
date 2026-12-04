@@ -15,6 +15,7 @@ type fakeColl struct {
 	ID, Title string
 	Smart     bool
 	Managed   bool // carries the adapter's unitill.managed marker (it made the collection)
+	viaAPI    bool // made by collectionCreate (not yet in the search index under CollectionSearchLag)
 }
 
 // collPage is the page size of collections(first: 50), as the adapter asks.
@@ -60,6 +61,19 @@ func (s *Shop) CollectionTitles() []string {
 		out = append(out, c.Title)
 	}
 	return out
+}
+
+// CollectionManaged says whether a collection with exactly this title carries the
+// adapter's unitill.managed marker (the adapter made it).
+func (s *Shop) CollectionManaged(title string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, c := range s.colls {
+		if c.Title == title && c.Managed {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Shop) collByID(id string) *fakeColl {
@@ -113,6 +127,9 @@ func (s *Shop) opCollectionFind(req gqlRequest) obj {
 	want = strings.NewReplacer(`\"`, `"`, `\\`, `\`).Replace(want)
 	var hits []obj
 	for _, c := range s.colls {
+		if s.opt.CollectionSearchLag && c.viaAPI {
+			continue
+		}
 		if strings.Contains(strings.ToLower(c.Title), strings.ToLower(want)) { // fuzzy like the real search
 			hits = append(hits, s.collJSONc(c))
 		}
@@ -142,6 +159,7 @@ func (s *Shop) opCollectionCreate(req gqlRequest) obj {
 		return obj{"collectionCreate": obj{"collection": nil, "userErrors": []obj{{"field": []string{"title"}}}}}
 	}
 	c := s.addColl(in.Title, false)
+	c.viaAPI = true
 	for _, m := range in.Metafields {
 		c.Managed = c.Managed || (m.Namespace == "unitill" && m.Key == "managed" && m.Value == "1")
 	}

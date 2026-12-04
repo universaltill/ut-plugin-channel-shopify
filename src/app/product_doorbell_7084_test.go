@@ -220,12 +220,15 @@ func TestFetchOfOrdersAndProductsInOneAsk(t *testing.T) {
 func TestFetchOfManyProductsBatchesAndDefersOverBudget(t *testing.T) {
 	e := newEnv(t, fakeshop.Options{Products: 60})
 	all := e.shop.ProductIDs()
-	out, err := e.fetchIDs(all[:25]...)
+	// Six requests of 3 products (3, not 5: a product also carries the category
+	// read of ut-docs#7848 and its 50 collection titles of ut-docs#7870, and one
+	// request stays well under 1,000 points).
+	out, err := e.fetchIDs(all[:18]...)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if out["deferred"] == true || len(e.listings()) != 25 {
-		t.Fatalf("25 ids: %v, %d listings", out, len(e.listings()))
+	if out["deferred"] == true || len(e.listings()) != 18 || app.MaxProductFetch != 18 {
+		t.Fatalf("18 ids: %v, %d listings, cap %d", out, len(e.listings()), app.MaxProductFetch)
 	}
 	e2 := newEnv(t, fakeshop.Options{Products: 60})
 	out, err = e2.fetchIDs(e2.shop.ProductIDs()[:60]...)

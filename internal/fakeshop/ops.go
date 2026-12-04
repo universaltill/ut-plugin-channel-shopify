@@ -306,7 +306,7 @@ func (s *Shop) opProducts(req gqlRequest) obj {
 			id = "gid://shopify/Product/../../admin"
 		}
 		nodes = append(nodes, obj{"id": id, "title": title, "description": p.Desc, "descriptionHtml": htmlOf(p), "status": p.Status, "updatedAt": p.UpdatedAt,
-			"productType": p.ProductType, "category": taxonomyJSON(p), "collections": s.collectionsJSON(p), "catMeta": s.catMetaJSON(p.ID), "featuredMedia": featuredJSON(p), "tags": tagsJSON(p),
+			"productType": p.ProductType, "category": taxonomyJSON(p), "collections": s.collectionsJSON(p), "catMeta": s.catMetaJSON(p.ID), "allCollections": allCollectionsJSON(req, p), "featuredMedia": featuredJSON(p), "tags": tagsJSON(p),
 			"variants": s.variantPage(p, s.num(req, "vfirst", 50), "")})
 	}
 	return obj{"shop": shop, "products": obj{"pageInfo": pi(more, ec), "nodes": nodes}}
@@ -802,6 +802,29 @@ func (s *Shop) SetOptions(variantID string, opts [][2]string) {
 	if v, _ := s.findVariant(variantID); v != nil {
 		v.Options = opts
 	}
+}
+
+// allCollFirstRe reads the page size a product query asks allCollections for.
+var allCollFirstRe = regexp.MustCompile(`\ballCollections: collections\(first: (\d+)\)`)
+
+// allCollectionsJSON answers a product's allCollections: collections(first: N)
+// { nodes { title } } (ut-docs#7870): the first N titles in the shop's order, N
+// as the query asks (50 for the import and the doorbell re-read), never more
+// than Shopify's 250. The category read (collectionsJSON, category.go) is apart.
+func allCollectionsJSON(req gqlRequest, p product) obj {
+	first := 0
+	if m := allCollFirstRe.FindStringSubmatch(req.Query); m != nil {
+		first, _ = strconv.Atoi(m[1])
+	}
+	first = min(max(first, 0), 250)
+	n := []obj{}
+	for i, t := range p.Collections {
+		if i >= first {
+			break
+		}
+		n = append(n, obj{"title": t})
+	}
+	return obj{"nodes": n}
 }
 
 // opProductType is productUpdate(product: {id, productType, title, status}).
