@@ -52,21 +52,22 @@ var (
 
 // The resource types the adapter handles.
 const (
-	tProduct   = "Product"
-	tVariant   = "ProductVariant"
-	tOrder     = "Order"
-	tLineItem  = "LineItem"
-	tLocation  = "Location"
-	tInvItem   = "InventoryItem"
-	tCustomer  = "Customer"
-	tFulfOrder = "FulfillmentOrder"
-	tTxn       = "OrderTransaction"
-	tJob       = "Job"
-	tWebhook   = "WebhookSubscription"
+	tProduct    = "Product"
+	tVariant    = "ProductVariant"
+	tOrder      = "Order"
+	tLineItem   = "LineItem"
+	tLocation   = "Location"
+	tInvItem    = "InventoryItem"
+	tCustomer   = "Customer"
+	tFulfOrder  = "FulfillmentOrder"
+	tTxn        = "OrderTransaction"
+	tJob        = "Job"
+	tWebhook    = "WebhookSubscription"
+	tCollection = "Collection"
 )
 
 func init() {
-	for _, t := range []string{tProduct, tVariant, tOrder, tLineItem, tLocation, tInvItem, tCustomer, tFulfOrder, tTxn, tJob, tWebhook} {
+	for _, t := range []string{tProduct, tVariant, tOrder, tLineItem, tLocation, tInvItem, tCustomer, tFulfOrder, tTxn, tJob, tWebhook, tCollection} {
 		gidRes[t] = regexp.MustCompile(`^gid://shopify/` + t + `/[0-9]{1,20}$`)
 	}
 }

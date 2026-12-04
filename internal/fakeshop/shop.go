@@ -96,6 +96,8 @@ type product struct {
 	ImageSHA string
 	// ImageMediaID is the adapter's metafield unitill.image_media_id: the media it pushed.
 	ImageMediaID string
+	// GalleryRefs is the adapter's metafield unitill.gallery_shas (a JSON list).
+	GalleryRefs string
 	// Tags are the product's tags (ut-docs#7358: our own ut:<cloud id> marker).
 	Tags []string
 	// VisibleAt is the search-call count from which the search index lists the
@@ -224,6 +226,9 @@ type Shop struct {
 	refuseType                        bool // productUpdate answers a userError
 	refuseMedia                       bool // productCreateMedia answers a mediaUserError
 	mediaSeq                          int
+	colls                             []*fakeColl
+	collSeq                           int
+	refuseColl                        bool
 	failJob                           bool // the next cancel job ends done without cancelling
 	jobs                              map[string]*cancelJob
 	pending                           map[string]string // order id -> job id of a cancel still running
@@ -1125,9 +1130,12 @@ func (s *Shop) Barcode(variantID string) string {
 }
 
 // RefuseMedia makes productCreateMedia answer a mediaUserError.
-func (s *Shop) RefuseMedia() {
+func (s *Shop) RefuseMedia() { s.SetRefuseMedia(true) }
+
+// SetRefuseMedia turns the media refusal on or off.
+func (s *Shop) SetRefuseMedia(on bool) {
 	s.mu.Lock()
-	s.refuseMedia = true
+	s.refuseMedia = on
 	s.mu.Unlock()
 }
 

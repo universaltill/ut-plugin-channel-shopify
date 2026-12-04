@@ -310,13 +310,15 @@ func fetch(ev channel.Event) (any, error) {
 	if len(in.ResourceIDs) > maxFetchIDs {
 		return nil, errors.New("too many resources")
 	}
-	var orderIDs, productIDs []string
+	var orderIDs, productIDs, itemIDs []string
 	for _, id := range in.ResourceIDs {
 		switch {
 		case okGID(tOrder, id):
 			orderIDs = append(orderIDs, id)
 		case okGID(tProduct, id):
 			productIDs = append(productIDs, id)
+		case okGID(tInvItem, id):
+			itemIDs = append(itemIDs, id)
 		default:
 			hostLog(channel.LevelWarn, "fetch.skip_id", map[string]any{"reason": "not_an_id"})
 		}
@@ -376,7 +378,23 @@ func fetch(ev channel.Event) (any, error) {
 			out["deferred_ids"] = deferred
 		}
 	}
+	if len(itemIDs) > 0 {
+		n, deferred, err := observeItems(itemIDs)
+		if err != nil {
+			return nil, err
+		}
+		out["stock"] = n
+		if len(deferred) > 0 {
+			out["deferred"] = true
+			out["deferred_ids"] = append(asStrings(out["deferred_ids"]), deferred...)
+		}
+	}
 	return out, nil
+}
+
+func asStrings(v any) []string {
+	s, _ := v.([]string)
+	return s
 }
 
 // tick is the scheduled reconciliation: orders updated since the cursor, then

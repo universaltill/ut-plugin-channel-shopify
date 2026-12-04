@@ -3,6 +3,7 @@ package app
 import (
 	"encoding/json"
 	"regexp"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -42,18 +43,32 @@ type createOption struct {
 }
 
 type createVariant struct {
-	CloudID      string   `json:"cloud_id"`
-	SKU          string   `json:"sku"`
-	Barcodes     []string `json:"barcodes"`
-	PriceMinor   int64    `json:"price_minor"`
-	Currency     string   `json:"currency"`
-	TaxIncl      bool     `json:"tax_included"`
-	TrackStock   *bool    `json:"track_stock"`
-	OptionVals   []string `json:"option_values"`
-	sku, barcode string   // trimmed, validated
+	CloudID       string   `json:"cloud_id"`
+	SKU           string   `json:"sku"`
+	Barcodes      []string `json:"barcodes"`
+	PriceMinor    int64    `json:"price_minor"`
+	Currency      string   `json:"currency"`
+	TaxIncl       bool     `json:"tax_included"`
+	TrackStock    *bool    `json:"track_stock"`
+	Stock         *int64   `json:"stock"`          // ADR-0243: absolute quantity to set after the create; nil = none
+	StockLocation string   `json:"stock_location"` // optional Location gid: activate and set the quantity THERE; "" = the shop's one location
+	OptionVals    []string `json:"option_values"`
+	sku, barcode  string   // trimmed, validated
 }
 
+// createImage is one entry of the create's images array (ADR-0243, ADR-0212): the
+// shape of an image.upsert payload without the ids. Entry 0 is the primary.
+type createImage struct {
+	SHA256      string `json:"sha256"`
+	ContentType string `json:"content_type"`
+	FetchURL    string `json:"fetch_url"`
+	Alt         string `json:"alt"`
+}
+
+const maxCreateImages = 10
+
 type createPayload struct {
+	Images        []createImage   `json:"images"`
 	CloudID       string          `json:"cloud_id"`
 	Name          string          `json:"name"`
 	Description   string          `json:"description"`
@@ -146,6 +161,14 @@ func validateCreate(op channel.OutboxOp, p *createPayload) string {
 	if _, ok := validTitle(p.Name); !ok || utf8.RuneCountInString(NormalizeText(p.Description)) > maxDescRunes {
 		return "invalid_payload"
 	}
+	if len(p.Images) > maxCreateImages {
+		return "invalid_payload"
+	}
+	for _, im := range p.Images {
+		if !shaRe.MatchString(im.SHA256) || !imageTypes[im.ContentType] || !okImageURL(im.FetchURL) || len([]rune(im.Alt)) > maxAltRunes {
+			return "invalid_payload"
+		}
+	}
 	seenOpt := map[string]bool{}
 	optVals := make([]map[string]bool, len(p.Options))
 	for i, o := range p.Options {
@@ -191,6 +214,12 @@ func validateCreate(op channel.OutboxOp, p *createPayload) string {
 		}
 		if v.PriceMinor <= 0 {
 			return "invalid_price"
+		}
+		if v.Stock != nil && (*v.Stock < 0 || *v.Stock > 1_000_000_000) {
+			return "invalid_payload"
+		}
+		if v.StockLocation != "" && !okGID(tLocation, v.StockLocation) {
+			return "invalid_payload"
 		}
 		if v.PriceMinor > 999_999_999_999 || !curRe.MatchString(v.Currency) {
 			return "invalid_payload"
@@ -390,6 +419,8 @@ type ours struct {
 	// fresh: this attempt just made the product (a draft with the first
 	// variant only), so there is nothing to read before the writes.
 	fresh bool
+	// mediaID: the primary media this attempt made with the product ("" = none known).
+	mediaID string
 }
 
 func listingCreate(op channel.OutboxOp) channel.Ack {
@@ -589,6 +620,18 @@ func createProduct(op channel.OutboxOp, p createPayload, tag string) (*ours, *ch
 		}
 		in[kProductOptions] = opts
 	}
+	vars := map[string]any{"product": in}
+	if len(p.Images) > 0 {
+		var media []map[string]any
+		for _, im := range p.Images {
+			m := map[string]any{"originalSource": im.FetchURL, "mediaContentType": "IMAGE"}
+			if im.Alt != "" {
+				m["alt"] = im.Alt
+			}
+			media = append(media, m)
+		}
+		vars["media"] = media
+	}
 	var r struct {
 		Create *struct {
 			Product *struct {
@@ -598,12 +641,17 @@ func createProduct(op channel.OutboxOp, p createPayload, tag string) (*ours, *ch
 						ID string `json:"id"`
 					} `json:"nodes"`
 				} `json:"variants"`
+				Media struct {
+					Nodes []struct {
+						ID string `json:"id"`
+					} `json:"nodes"`
+				} `json:"media"`
 			} `json:"product"`
 			Errors []json.RawMessage `json:"userErrors"`
 		} `json:"productCreate"`
 	}
 	// No Idempotency-Key: the mutation is NOT safe to repeat blindly.
-	if err := run(qProductCreate, map[string]any{"product": in}, "", &r); err != nil {
+	if err := run(qProductCreate, vars, "", &r); err != nil {
 		a := failFor(err)
 		return nil, &a
 	}
@@ -618,6 +666,9 @@ func createProduct(op channel.OutboxOp, p createPayload, tag string) (*ours, *ch
 		return nil, &a
 	}
 	m := &ours{productID: r.Create.Product.ID, variant0: r.Create.Product.Variants.Nodes[0].ID, fresh: true}
+	if len(p.Images) > 0 && len(r.Create.Product.Media.Nodes) > 0 {
+		m.mediaID = r.Create.Product.Media.Nodes[0].ID
+	}
 	if err := pendingWrite(op.ID, m.variant0); err != nil {
 		logErr("create.cursor_failed", err)
 		a := fail("channel_error", true)
@@ -668,6 +719,10 @@ func finishCreate(op channel.OutboxOp, p createPayload, m *ours) channel.Ack {
 			return *ack
 		}
 	}
+	// Everything the product carries comes before ACTIVE: a live product is complete.
+	if ack := createExtras(op, p, m); ack != nil {
+		return *ack
+	}
 	if p.PublishStatus == psActive && st.Status != sActive && st.Status != sArchived {
 		ok, bad := sendProductUpdate(op, map[string]any{kProductID: m.productID, kStatus: sActive})
 		if bad != nil {
@@ -690,6 +745,136 @@ func finishCreate(op channel.OutboxOp, p createPayload, m *ours) channel.Ack {
 		a.ExternalVersion = fin.UpdatedAt
 	}
 	return a
+}
+
+// createExtras is what a create carries beyond the product and its variants
+// (ADR-0243 decision 3), each step after the one before it succeeded and each
+// safe to repeat on a resume: the image bookkeeping, the category's manual
+// collection, and the stock quantity per variant. A retryable failure returns an
+// ack (the create resumes); any other failure is logged and the create goes on: the
+// product exists, and the allocation engine / the next sync repairs the rest.
+func createExtras(op channel.OutboxOp, p createPayload, m *ours) *channel.Ack {
+	soft := func(a *channel.Ack, what string) *channel.Ack {
+		if a == nil {
+			return nil
+		}
+		if a.Error != nil && a.Error.Retryable {
+			return a
+		}
+		hostLog(channel.LevelWarn, "listing.create_extra_skipped", map[string]any{"step": what})
+		return nil
+	}
+	if len(p.Images) > 0 {
+		rememberCreatedImage(op, p.Images[0].SHA256, m)
+	}
+	if n := len(p.CategoryPath); n > 0 {
+		if c := categoryName(p.CategoryPath[n-1]); c != "" {
+			if a := soft(addToCollection(m.productID, c, op.ID, m.fresh), "collection"); a != nil {
+				return a
+			}
+		}
+	}
+	var stocked []int
+	for i, v := range p.Variants {
+		if v.Stock != nil && v.tracked() {
+			stocked = append(stocked, i)
+		}
+	}
+	if len(stocked) == 0 {
+		return nil
+	}
+	gids := map[int]string{0: m.variant0}
+	if len(p.Variants) > 1 {
+		st, err := readProduct(m.productID)
+		if err != nil {
+			a := failFor(err)
+			return soft(&a, "stock")
+		}
+		if st == nil {
+			return nil
+		}
+		gids = variantGIDs(p, st)
+	}
+	for _, i := range stocked {
+		gid, ok := gids[i]
+		if !ok || !okGID(tVariant, gid) {
+			continue
+		}
+		a := setStock(op.ID+":s"+strconv.Itoa(i), gid, gid, p.Variants[i].StockLocation, *p.Variants[i].Stock, nil)
+		if a.Error == nil {
+			continue
+		}
+		if a.Error.Retryable {
+			return &a
+		}
+		hostLog(channel.LevelWarn, "listing.create_stock_skipped", map[string]any{"code": a.Error.Code})
+	}
+	return nil
+}
+
+// variantGIDs maps each payload variant (by index) to the product's variant with
+// the same option values.
+func variantGIDs(p createPayload, st *productState) map[int]string {
+	byKey := map[string]string{}
+	for _, v := range st.Variants.Nodes {
+		var vals []string
+		for _, o := range v.SelectedOptions {
+			vals = append(vals, o.Name+"="+o.Value)
+		}
+		byKey[foldKey(vals...)] = v.ID
+	}
+	out := map[int]string{}
+	for i, v := range p.Variants {
+		var vals []string
+		for j, o := range p.Options {
+			vals = append(vals, strings.TrimSpace(o.Name)+"="+v.OptionVals[j])
+		}
+		if id, ok := byKey[foldKey(vals...)]; ok {
+			out[i] = id
+		}
+	}
+	return out
+}
+
+// rememberCreatedImage stores the pushed image's sha (and the primary media id) in
+// the product metafields, like image.upsert does, so the next image.upsert of the
+// same image is a skip and not a second copy. Best effort, logged.
+func rememberCreatedImage(op channel.OutboxOp, sha string, m *ours) {
+	mediaID := m.mediaID
+	if mediaID == "" { // a resume: read what the product holds first
+		var held struct {
+			Product *struct {
+				Metafield *struct {
+					Value string `json:"value"`
+				} `json:"metafield"`
+				Media struct {
+					Nodes []struct {
+						ID string `json:"id"`
+					} `json:"nodes"`
+				} `json:"media"`
+			} `json:"product"`
+		}
+		if err := run(qProductImage, map[string]any{"id": m.productID, "ns": imgNamespace, "key": imgKey, "mkey": imgMediaKey}, "", &held); err != nil ||
+			held.Product == nil || held.Product.Metafield != nil || len(held.Product.Media.Nodes) == 0 {
+			return
+		}
+		mediaID = held.Product.Media.Nodes[0].ID
+	}
+	if mediaID == "" {
+		return
+	}
+	var set struct {
+		Set struct {
+			Errors []struct{} `json:"userErrors"`
+		} `json:"metafieldsSet"`
+	}
+	mf := []any{
+		map[string]any{"ownerId": m.productID, "namespace": imgNamespace, "key": imgKey, "type": "single_line_text_field", "value": sha},
+		map[string]any{"ownerId": m.productID, "namespace": imgNamespace, "key": imgMediaKey, "type": "single_line_text_field", "value": mediaID},
+	}
+	if err := run(qMetafieldsSet, map[string]any{"metafields": mf}, op.ID+":sha", &set); err != nil || len(set.Set.Errors) > 0 {
+		hostLog(channel.LevelWarn, "image.sha_not_stored", nil)
+	}
 }
 
 // ensureVariants creates the payload's variants the product does not have yet.

@@ -210,6 +210,18 @@ func (s *Shop) dispatch(req gqlRequest) (any, string) {
 		return s.opProductCreate(req), ""
 	case "VariantsBulkCreate":
 		return s.opVariantsBulkCreate(req), ""
+	case "ProductCollections":
+		return s.opProductCollections(req), ""
+	case "CollectionFind":
+		return s.opCollectionFind(req), ""
+	case "CollectionCreate":
+		return s.opCollectionCreate(req), ""
+	case "CollectionAddProducts":
+		return s.opCollectionAdd(req), ""
+	case "CollectionRemoveProducts":
+		return s.opCollectionRemove(req), ""
+	case "ItemLevels":
+		return s.opItemLevels(req), ""
 	case "FulfilmentOrders":
 		for _, o := range s.orders {
 			if o.ID == s.str(req, "id") {
@@ -893,14 +905,18 @@ func (s *Shop) opProductImage(req gqlRequest) obj {
 			if p.ImageMediaID != "" {
 				mref = obj{"value": p.ImageMediaID}
 			}
+			var gref any
+			if p.GalleryRefs != "" {
+				gref = obj{"value": p.GalleryRefs}
+			}
 			nodes := []obj{}
 			for i, m := range p.Media {
 				if i >= 10 { // media(first: 10)
 					break
 				}
-				nodes = append(nodes, obj{"id": m.ID, "status": m.Status})
+				nodes = append(nodes, obj{"id": m.ID, "status": m.Status, "alt": m.Alt})
 			}
-			return obj{"product": obj{"id": p.ID, "metafield": mf, "mediaRef": mref, "media": obj{"nodes": nodes}}}
+			return obj{"product": obj{"id": p.ID, "metafield": mf, "mediaRef": mref, "galleryRef": gref, "media": obj{"nodes": nodes}}}
 		}
 	}
 	return obj{"product": nil}
@@ -969,13 +985,15 @@ func (s *Shop) opMetafieldsSet(req gqlRequest) obj {
 		in = append(in, struct{ Owner, Namespace, Key, Type, Value string }{r["ownerId"], r["namespace"], r["key"], r["type"], r["value"]})
 	}
 	for _, m := range in {
-		if m.Namespace != "unitill" || (m.Key != "image_sha256" && m.Key != "image_media_id") || m.Type != "single_line_text_field" {
+		if m.Namespace != "unitill" || (m.Key != "image_sha256" && m.Key != "image_media_id" && m.Key != "gallery_shas") || m.Type != "single_line_text_field" {
 			return obj{"metafieldsSet": obj{"userErrors": []obj{{"field": []string{"metafields"}, "code": "INVALID_TYPE"}}}}
 		}
 		for i := range s.products {
 			if s.products[i].ID == m.Owner {
 				if m.Key == "image_media_id" {
 					s.products[i].ImageMediaID = m.Value
+				} else if m.Key == "gallery_shas" {
+					s.products[i].GalleryRefs = m.Value
 				} else {
 					s.products[i].ImageSHA = m.Value
 				}

@@ -98,7 +98,7 @@ const (
 	// answers the plain UserError (field, no code); productVariantsBulkCreate
 	// takes ProductVariantsBulkInput (price, barcode, inventoryItem {sku,
 	// tracked}, optionValues [{optionName, name}]) and answers codes.
-	mProductCreate = `productCreate(product: $product) { product { id updatedAt variants(first: 1) { nodes { id } } } userErrors { field } }`
+	mProductCreate = `productCreate(product: $product, media: $media) { product { id updatedAt variants(first: 1) { nodes { id } } media(first: 10) { nodes { id } } } userErrors { field } }`
 	mVariantsBulk  = `productVariantsBulkCreate(productId: $productId, variants: $variants) { productVariants { id } userErrors { code } }`
 	// What a product holds, read after a find hit and as the final read of a
 	// create: status, tags, updatedAt and its variants (at most maxVariants).
@@ -281,8 +281,8 @@ var (
 	// the first media and its status), the media create from the signed URL, the
 	// reorder that makes it primary, and the metafield that remembers its sha.
 	// Names are from the Admin API docs; none has run against a real store.
-	qProductImage = queryDef{Name: "ProductImage", Cost: 5, Text: `query ProductImage($id: ID!, $ns: String!, $key: String!, $mkey: String!) { product(id: $id) { id ` +
-		`metafield(namespace: $ns, key: $key) { value } mediaRef: metafield(namespace: $ns, key: $mkey) { value } media(first: 10) { nodes { id status } } } }`}
+	qProductImage = queryDef{Name: "ProductImage", Cost: 5, Text: `query ProductImage($id: ID!, $ns: String!, $key: String!, $mkey: String!, $gkey: String!) { product(id: $id) { id ` +
+		`metafield(namespace: $ns, key: $key) { value } mediaRef: metafield(namespace: $ns, key: $mkey) { value } galleryRef: metafield(namespace: $ns, key: $gkey) { value } media(first: 10) { nodes { id status alt } } } }`}
 
 	qProductCreateMedia = queryDef{Name: "ProductCreateMedia", Cost: 10, Mutation: true, Text: `mutation ProductCreateMedia($productId: ID!, $media: [CreateMediaInput!]!) { ` +
 		`productCreateMedia(productId: $productId, media: $media) { media { id } mediaUserErrors { field } } }`}
@@ -306,9 +306,39 @@ var (
 
 	qProductVariants = queryDef{Name: "ProductVariants", Cost: 110, Text: `query ProductVariants($id: ID!) { node(id: $id) { ... on Product { ` + fProductVariantsRead + ` } } }`}
 
-	qProductCreate = queryDef{Name: "ProductCreate", Cost: 10, Mutation: true, Text: `mutation ProductCreate($product: ProductCreateInput!) { ` + mProductCreate + ` }`}
+	qProductCreate = queryDef{Name: "ProductCreate", Cost: 10, Mutation: true, Text: `mutation ProductCreate($product: ProductCreateInput!, $media: [CreateMediaInput!]) { ` + mProductCreate + ` }`}
 
 	qVariantsBulkCreate = queryDef{Name: "VariantsBulkCreate", Cost: 60, Mutation: true, Text: `mutation VariantsBulkCreate($productId: ID!, $variants: [ProductVariantsBulkInput!]!) { ` + mVariantsBulk + ` }`}
+
+	// Collections (ut-docs#7848, ADR-0243). A category is a manual collection titled
+	// with the leaf. Written against shopify.dev Admin GraphQL 2026-10 (checked 2026-12-04):
+	// collectionCreate(input: CollectionInput!) with a title only (a manual collection has no
+	// rule set), collectionAddProducts(id, productIds) and collectionRemoveProducts(id,
+	// productIds). All three are marked Deprecated there (collectionUpdate with sources is
+	// the successor) but still served: README "Verify first on the dev store". A rule-based
+	// (smart) collection has a ruleSet and is never written. The create is unpublished by
+	// default; it is not published here. Membership is only ever ADDED, except the one
+	// move to a new leaf's collection (ADR-0243): a product leaves ONLY the manual
+	// collection titled like the product type this adapter is replacing.
+	fCollectionNode     = `id title ruleSet { appliedDisjunctively } managed: metafield(namespace: $ns, key: $key) { value }`
+	qProductCollections = queryDef{Name: "ProductCollections", Cost: 40, Text: `query ProductCollections($id: ID!, $ns: String!, $key: String!) { node(id: $id) { ... on Product { ` +
+		`collections(first: 50) { nodes { ` + fCollectionNode + ` } } } } }`}
+
+	qCollectionFind = queryDef{Name: "CollectionFind", Cost: 40, Text: `query CollectionFind($q: String!, $ns: String!, $key: String!, $after: String) { collections(first: 50, after: $after, query: $q) { nodes { ` + fCollectionNode + ` } pageInfo { hasNextPage endCursor } } }`}
+
+	qCollectionCreate = queryDef{Name: "CollectionCreate", Cost: 10, Mutation: true, Text: `mutation CollectionCreate($input: CollectionInput!) { ` +
+		`collectionCreate(input: $input) { collection { id } userErrors { field } } }`}
+
+	qCollectionAddProducts = queryDef{Name: "CollectionAddProducts", Cost: 10, Mutation: true, Text: `mutation CollectionAddProducts($id: ID!, $productIds: [ID!]!) { ` +
+		`collectionAddProducts(id: $id, productIds: $productIds) { collection { id } userErrors { field } } }`}
+
+	qCollectionRemoveProducts = queryDef{Name: "CollectionRemoveProducts", Cost: 10, Mutation: true, Text: `mutation CollectionRemoveProducts($id: ID!, $productIds: [ID!]!) { ` +
+		`collectionRemoveProducts(id: $id, productIds: $productIds) { job { id } userErrors { field } } }`}
+
+	// One inventory item's levels (the stock doorbell, ADR-0243): the same fields the
+	// tick sweep reads, for the one item a webhook named.
+	qItemLevels = queryDef{Name: "ItemLevels", Cost: 40, Text: `query ItemLevels($id: ID!) { inventoryItem(id: $id) { tracked variant { id } ` +
+		`inventoryLevels(first: 10) { nodes { updatedAt location { id } quantities(names: ["available"]) { quantity } } } } }`}
 
 	qFulfilmentOrders = queryDef{Name: "FulfilmentOrders", Cost: 20, Text: `query FulfilmentOrders($id: ID!) { order(id: $id) { ` +
 		`cancelledAt displayFulfillmentStatus fulfillmentOrders(first: 10) { nodes { id status ` + fFOLocation + ` } } } }`}
