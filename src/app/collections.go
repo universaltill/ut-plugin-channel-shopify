@@ -234,7 +234,7 @@ func moveCollection(productID, oldTitle, newTitle, key string) *channel.Ack {
 	return nil
 }
 
-// Item tags -> manual collections (ut-docs#7870, ADR-0245). Each tag of the item
+// Item tags -> manual collections (ut-docs#7870, ADR-0246). Each tag of the item
 // is ADD-ONLY membership of the manual collection titled with it (the merchant's
 // own is reused, exact spelling first, else a case twin; a smart one is never
 // written; none = a new one with the unitill.managed marker). A tag send never
@@ -243,7 +243,7 @@ func moveCollection(productID, oldTitle, newTitle, key string) *channel.Ack {
 // ut:<cloud id> marker; productUpdate(tags) would overwrite them). A tag removed
 // in Universal Till therefore leaves Shopify as it was.
 const (
-	maxItemTags = 20 // tags of one item (ADR-0245); more are dropped
+	maxItemTags = 20 // tags of one item (ADR-0246); more are dropped
 	maxTagRunes = 40 // runes of one tag; a longer one is skipped
 	// maxTagJoinsPerOp bounds one op against the 30 s deadline: a join is up to
 	// three requests (find, create, add). The rest is a retryable tags_pending;

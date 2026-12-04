@@ -278,7 +278,7 @@ connection's verified account and adds the access token.
 - **Out of scope here** (ut-docs#4774): editing collections or the standard category, pushing compare-at
   (the contract's upsert does not carry it), cost (`unitCost`, no contract field), images, customers, product creation, `productSet`.
 
-## Capabilities by field (0.11.0, ut-docs#7848, ADR-0243 and ADR-0244; tags 0.12.0, ut-docs#7870, ADR-0245)
+## Capabilities by field (0.11.0, ut-docs#7848, ADR-0243 and ADR-0244; tags 0.12.0, ut-docs#7870, ADR-0246)
 
 | Field | Shopify to Universal Till | Universal Till to Shopify |
 |---|---|---|
