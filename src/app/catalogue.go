@@ -65,8 +65,14 @@ type outListing struct {
 	channel.Listing
 	// UTCloudID is the cloud id in our product tag ut:<uuid> (ut-docs#7358,
 	// contract section 2): a product made from that item. Absent otherwise.
-	UTCloudID string       `json:"ut_cloud_id,omitempty"`
-	Variants  []outVariant `json:"variants,omitempty"`
+	UTCloudID string `json:"ut_cloud_id,omitempty"`
+	// Collections is the additive contract field `collections` (sales-channel-v1,
+	// ut-docs#7870): every collection title the product is in, the shop's order.
+	// The cloud makes the ones that are not the category into item tags. Kept here
+	// (not only in the SDK type) so the adapter builds against an SDK without it;
+	// the outer field wins in JSON once the SDK has one.
+	Collections []string     `json:"collections,omitempty"`
+	Variants    []outVariant `json:"variants,omitempty"`
 }
 
 type gqlVariants struct {
@@ -89,7 +95,8 @@ type gqlCategorised struct {
 
 // single is the ONE category a till item has (ut-docs#4944): the merchant's
 // product type, else the standard category's name, else the first collection,
-// else "". The other collections stay in Shopify. Push and import share this,
+// else "". The other collections stay in Shopify (and reach the cloud as the
+// listing's `collections`, ut-docs#7870). Push and import share this,
 // so what import would read is never written back.
 func (c gqlCategorised) single() string {
 	if s := categoryName(c.ProductType); s != "" {
@@ -131,6 +138,33 @@ type gqlMedia struct {
 	Image *struct {
 		URL string `json:"url"`
 	} `json:"image"`
+}
+
+// The listing's `collections` (ut-docs#7870): at most 50 titles of at most 100
+// runes each (contract), blank titles and case twins dropped, the shop's order.
+const (
+	maxListingCollections = 50
+	maxCollectionRunes    = 100
+)
+
+func (c gqlCategorised) titles() []string {
+	var out []string
+	seen := map[string]bool{}
+	for _, n := range c.Collections.Nodes {
+		if len(out) >= maxListingCollections {
+			break
+		}
+		r := []rune(strings.TrimSpace(strings.ToValidUTF8(n.Title, "")))
+		if len(r) > maxCollectionRunes {
+			r = r[:maxCollectionRunes]
+		}
+		t := strings.TrimSpace(string(r))
+		if k := strings.ToLower(t); t != "" && !seen[k] {
+			seen[k] = true
+			out = append(out, t)
+		}
+	}
+	return out
 }
 
 // maxListingImages is the gallery cap (ADR-0218): ten per owner.
@@ -364,6 +398,7 @@ func mapProduct(p *gqlProduct, shop shopInfo) (outListing, string) {
 	if c := p.single(); c != "" {
 		l.CategoryPath = []string{c}
 	}
+	l.Collections = p.titles()
 	for _, v := range p.Variants.Nodes {
 		price, ok := parseMoney(v.Price, shop.Currency)
 		if !okGID(tVariant, v.ID) || !ok {

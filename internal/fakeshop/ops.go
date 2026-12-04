@@ -185,7 +185,7 @@ func (s *Shop) dispatch(req gqlRequest) (any, string) {
 				return obj{"productVariant": obj{"id": v.ID, "product": nil, "price": v.Price}}, ""
 			}
 			return obj{"productVariant": obj{"id": v.ID, "sku": v.SKU, "barcode": nullIfEmpty(v.Barcode), "product": obj{"id": pr.ID, "description": pr.Desc, "descriptionHtml": htmlOf(*pr), "title": pr.Title, "status": pr.Status, "updatedAt": pr.UpdatedAt, "variantsCount": obj{"count": len(pr.Variants)},
-				"productType": pr.ProductType, "category": taxonomyJSON(*pr), "collections": collectionsJSON(*pr), "tags": tagsJSON(*pr)}, "price": v.Price}}, ""
+				"productType": pr.ProductType, "category": taxonomyJSON(*pr), "collections": collectionsJSON(req, *pr), "tags": tagsJSON(*pr)}, "price": v.Price}}, ""
 		}
 		return obj{"productVariant": nil}, ""
 	case "ProductType":
@@ -304,7 +304,7 @@ func (s *Shop) opProducts(req gqlRequest) obj {
 			id = "gid://shopify/Product/../../admin"
 		}
 		nodes = append(nodes, obj{"id": id, "title": title, "description": p.Desc, "descriptionHtml": htmlOf(p), "status": p.Status, "updatedAt": p.UpdatedAt,
-			"productType": p.ProductType, "category": taxonomyJSON(p), "collections": collectionsJSON(p), "featuredMedia": featuredJSON(p), "tags": tagsJSON(p),
+			"productType": p.ProductType, "category": taxonomyJSON(p), "collections": collectionsJSON(req, p), "featuredMedia": featuredJSON(p), "tags": tagsJSON(p),
 			"variants": s.variantPage(p, s.num(req, "vfirst", 50), "")})
 	}
 	return obj{"shop": shop, "products": obj{"pageInfo": pi(more, ec), "nodes": nodes}}
@@ -809,11 +809,24 @@ func taxonomyJSON(p product) any {
 	return obj{"name": p.Taxonomy}
 }
 
-// collectionsJSON answers collections(first: 1): the first collection only.
-func collectionsJSON(p product) obj {
+// collFirstRe reads the page size a product query asks its collections for.
+var collFirstRe = regexp.MustCompile(`\bcollections\(first: (\d+)\)`)
+
+// collectionsJSON answers a product's collections(first: N) { nodes { title } }
+// (ut-docs#7870): the first N titles in the shop's order, N as the query asks
+// (1 for the price push's read, 50 for the import), never more than Shopify's 250.
+func collectionsJSON(req gqlRequest, p product) obj {
+	first := 1
+	if m := collFirstRe.FindStringSubmatch(req.Query); m != nil {
+		first, _ = strconv.Atoi(m[1])
+	}
+	first = min(max(first, 0), 250)
 	n := []obj{}
-	if len(p.Collections) > 0 {
-		n = append(n, obj{"title": p.Collections[0]})
+	for i, t := range p.Collections {
+		if i >= first {
+			break
+		}
+		n = append(n, obj{"title": t})
 	}
 	return obj{"nodes": n}
 }

@@ -66,6 +66,10 @@ type Options struct {
 	// answers every Nth call 200 with a THROTTLED error (0 = never).
 	ThrottleEvery        int
 	GraphQLThrottleEvery int
+	// CollectionSearchLag makes the collection title search miss every
+	// collection created through the API, like the real, index-lagged search
+	// does for a while after a collectionCreate (ut-docs#7870).
+	CollectionSearchLag bool
 }
 
 type hostile struct{ endless, foreign, echo, huge bool }

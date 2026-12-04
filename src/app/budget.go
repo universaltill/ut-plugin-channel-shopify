@@ -35,8 +35,8 @@ const (
 	askCostBudget = 1500
 	askCostCap    = 1800
 	// productFetchBudget stops a product re-read (the doorbell, ut-docs#7084)
-	// from starting another batch: five batches of productsPerRead.
-	productFetchBudget = 4500
+	// from starting another batch: five batches of productsPerRead (5 x 912 points).
+	productFetchBudget = 4600
 	// importCostBudget is a points sum kept for the 5 minute deadline.
 	importCostBudget = 9000
 )
@@ -58,8 +58,10 @@ const (
 	// reads what its budget allows and defers the rest to the tick sweep.
 	maxFetchIDs = 250
 	// productsPerRead is how many named products one ProductsByID request
-	// carries; with variantPage variants each it stays under 1,000 points.
-	productsPerRead = 5
+	// carries; with variantPage variants and the 50 collection titles each
+	// (ut-docs#7870: 228 points a product) it stays under 1,000 points. It was 5
+	// before the collections were read.
+	productsPerRead = 4
 )
 
 // spent counts what the current ask has used: requests, host calls
@@ -84,6 +86,7 @@ func budgetedHandlers(h channel.Handlers) channel.Handlers {
 		out[k] = func(ev channel.Event) (any, error) {
 			spent.http, spent.host, spent.cost, spent.ignoredLogged = 0, 0, 0, false
 			spent.multiVariantSkipped = 0
+			madeCollections = nil
 			pullOrdersAfterDrain = false
 			return f(ev)
 		}

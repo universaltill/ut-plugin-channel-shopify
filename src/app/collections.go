@@ -3,6 +3,7 @@ package app
 import (
 	"encoding/json"
 	"strings"
+	"unicode"
 
 	"github.com/universaltill/universal-till/sdk/plugin/channel"
 )
@@ -65,9 +66,21 @@ func sameTitle(a, b string) bool {
 	return strings.EqualFold(strings.TrimSpace(a), strings.TrimSpace(b))
 }
 
+// madeCollections are the collections THIS ask created, lower-cased trimmed
+// title -> id. Shopify's title search is index-lagged, so a collection made a
+// moment ago is not found yet: without this, one ask giving the same new tag to
+// many items would make one collection per item. Reset at the start of every
+// ask (budgetedHandlers); bounded by the creates one ask can afford.
+var madeCollections map[string]string
+
+func collTitleKey(title string) string { return strings.ToLower(strings.TrimSpace(title)) }
+
 // ensureCollection finds the manual collection with exactly this title (case
 // insensitive, never a smart one) or creates it.
 func ensureCollection(title, key string) (string, *channel.Ack) {
+	if id, ok := madeCollections[collTitleKey(title)]; ok {
+		return id, nil
+	}
 	q, ok := searchTerm("title", title)
 	if !ok {
 		a := fail("invalid_payload", false)
@@ -75,7 +88,7 @@ func ensureCollection(title, key string) (string, *channel.Ack) {
 	}
 	// The search is fuzzy and index-lagged: page through the hits and match the exact
 	// title on the nodes, so a title buried behind other hits is still found.
-	after := ""
+	after, twin := "", ""
 	for range maxCollPages {
 		var d struct {
 			Collections struct {
@@ -95,14 +108,23 @@ func ensureCollection(title, key string) (string, *channel.Ack) {
 			return "", &a
 		}
 		for _, c := range d.Collections.Nodes {
-			if c.manual() && sameTitle(c.Title, title) {
-				return c.ID, nil
+			if !c.manual() || !sameTitle(c.Title, title) {
+				continue
+			}
+			if strings.TrimSpace(c.Title) == strings.TrimSpace(title) {
+				return c.ID, nil // the exact spelling wins over a case twin (ut-docs#7870)
+			}
+			if twin == "" {
+				twin = c.ID
 			}
 		}
 		if !d.Collections.PageInfo.HasNext || d.Collections.PageInfo.End == "" {
 			break
 		}
 		after = d.Collections.PageInfo.End
+	}
+	if twin != "" {
+		return twin, nil // another spelling of the title: reused, never a second collection
 	}
 	var r struct {
 		Create *struct {
@@ -123,6 +145,10 @@ func ensureCollection(title, key string) (string, *channel.Ack) {
 		a := fail("rejected_by_channel", false)
 		return "", &a
 	}
+	if madeCollections == nil {
+		madeCollections = map[string]string{}
+	}
+	madeCollections[collTitleKey(title)] = r.Create.Collection.ID
 	return r.Create.Collection.ID, nil
 }
 
@@ -141,6 +167,12 @@ func addToCollection(productID, title, key string, fresh bool) *channel.Ack {
 			return nil
 		}
 	}
+	return joinCollection(productID, title, key)
+}
+
+// joinCollection finds or creates the manual collection titled title and adds
+// the product to it. The caller has checked the product is not in it yet.
+func joinCollection(productID, title, key string) *channel.Ack {
 	id, bad := ensureCollection(title, key)
 	if bad != nil {
 		return bad
@@ -195,6 +227,107 @@ func moveCollection(productID, oldTitle, newTitle, key string) *channel.Ack {
 			a := fail("rejected_by_channel", false)
 			return &a
 		}
+	}
+	return nil
+}
+
+// Item tags -> manual collections (ut-docs#7870, ADR-0245). Each tag of the item
+// is ADD-ONLY membership of the manual collection titled with it (the merchant's
+// own is reused, exact spelling first, else a case twin; a smart one is never
+// written; none = a new one with the unitill.managed marker). A tag send never
+// removes a product from any collection, never deletes a collection and never
+// writes the Shopify product `tags` field (it holds the merchant's tags and our
+// ut:<cloud id> marker; productUpdate(tags) would overwrite them). A tag removed
+// in Universal Till therefore leaves Shopify as it was.
+const (
+	maxItemTags = 20 // tags of one item (ADR-0245); more are dropped
+	maxTagRunes = 40 // runes of one tag; a longer one is skipped
+	// maxTagJoinsPerOp bounds one op against the 30 s deadline: a join is up to
+	// three requests (find, create, add). The rest is a retryable tags_pending;
+	// the repeat reads what is there and goes on (6 + 6 + 6 + 2 for 20 new tags).
+	maxTagJoinsPerOp = 6
+)
+
+// payloadTags reads the payload's `tags` (display labels). present is false for
+// an absent, null or malformed value (logged, never a failed op: a price in the
+// same op must still go). Labels are trimmed with inner whitespace collapsed;
+// empty, over-long, control-character and reserved (ut: prefix) labels are
+// skipped, case twins dropped, the list cut at maxItemTags.
+func payloadTags(raw json.RawMessage) (tags []string, present bool) {
+	if len(raw) == 0 || string(raw) == "null" {
+		return nil, false
+	}
+	var in []string
+	if json.Unmarshal(raw, &in) != nil {
+		hostLog(channel.LevelWarn, "listing.tags_malformed", nil)
+		return nil, false
+	}
+	seen := map[string]bool{}
+	skipped := 0
+	for _, s := range in {
+		t := strings.Join(strings.Fields(strings.ToValidUTF8(s, "")), " ")
+		k := strings.ToLower(t)
+		switch {
+		case t == "" || seen[k]:
+			continue
+		case len([]rune(t)) > maxTagRunes, strings.HasPrefix(k, tagPrefix), strings.ContainsFunc(t, unicode.IsControl), len(tags) >= maxItemTags:
+			skipped++
+			continue
+		}
+		seen[k] = true
+		tags = append(tags, t)
+	}
+	if skipped > 0 {
+		hostLog(channel.LevelInfo, "listing.tags_skipped", map[string]any{"count": skipped})
+	}
+	return tags, true
+}
+
+// tagsAddedSince returns the tags of the item's full set that are not in was,
+// the `changed.tags.was` of the op: the set the channel is known to hold (tags
+// compared like payloadTags does, case-insensitively). An absent or unreadable
+// was is no proof the channel holds anything, so every tag is returned.
+func tagsAddedSince(tags []string, was json.RawMessage) []string {
+	var held []string
+	if len(was) == 0 || json.Unmarshal(was, &held) != nil || len(held) == 0 {
+		return tags
+	}
+	known := make(map[string]bool, len(held))
+	for _, h := range held {
+		known[strings.ToLower(strings.Join(strings.Fields(h), " "))] = true
+	}
+	var added []string
+	for _, t := range tags {
+		if !known[strings.ToLower(t)] {
+			added = append(added, t)
+		}
+	}
+	return added
+}
+
+// addTags makes the product a member of the manual collection of every tag it is
+// not in yet (one read first; a repeat is a no-op). Nothing is removed.
+func addTags(productID string, tags []string, key string) *channel.Ack {
+	have, bad := productCollections(productID)
+	if bad != nil {
+		return bad
+	}
+	joined := 0
+next:
+	for _, t := range tags {
+		for _, c := range have {
+			if sameTitle(c.Title, t) { // in it already (manual or smart): never a twin
+				continue next
+			}
+		}
+		if joined >= maxTagJoinsPerOp {
+			a := fail("tags_pending", true)
+			return &a
+		}
+		if bad := joinCollection(productID, t, key); bad != nil {
+			return bad
+		}
+		joined++
 	}
 	return nil
 }
