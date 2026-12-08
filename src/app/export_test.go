@@ -30,7 +30,7 @@ const (
 	AskCostCap        = askCostCap
 	ImportCostBudget  = importCostBudget
 	MaxTickStockPages = maxTickStockPages
-	MaxProductFetch   = productsPerRead * 5
+	MaxProductFetch   = productsPerRead * 6
 )
 
 // ParseMoney, FormatMoney and RateBP expose the money helpers to tests.

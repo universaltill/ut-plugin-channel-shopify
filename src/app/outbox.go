@@ -657,6 +657,7 @@ func listingUpsert(op channel.OutboxOp) channel.Ack {
 		Description   string                  `json:"description"`
 		Status        string                  `json:"status"`
 		CategoryPath  []string                `json:"category_path"`
+		Tags          json.RawMessage         `json:"tags"`    // ut-docs#7870: the item's tags (display labels)
 		Changed       map[string]changedField `json:"changed"` // nil = absent (or null)
 		Variants      []struct {
 			ExternalID string   `json:"external_id"`
@@ -724,7 +725,20 @@ func listingUpsert(op channel.OutboxOp) channel.Ack {
 		wantType = categoryName(p.CategoryPath[n-1])
 	}
 	catWrite := pushCat && wantType != ""
-	if !pushPrice && !pushName && !pushActive && !pushDesc && !pushSKU && !pushBar && !pushPubStatus && !catWrite {
+	// Item tags (ut-docs#7870): only with `tags` in the changed map (an older cloud
+	// and a re-hash write none), add-only. The payload is the item's FULL set; only
+	// the tags not in `was` (the set the channel is known to hold) are joined, so a
+	// membership the merchant ended in Shopify since is never put back and a tag that
+	// came from a smart collection never gets a manual twin. An empty list writes
+	// nothing (a removed tag leaves Shopify as it was).
+	var itemTags, wantTags []string
+	chTags, pushTags := p.Changed["tags"]
+	if pushTags {
+		itemTags, _ = payloadTags(p.Tags)
+		wantTags = tagsAddedSince(itemTags, chTags.Was)
+	}
+	tagWrite := len(wantTags) > 0
+	if !pushPrice && !pushName && !pushActive && !pushDesc && !pushSKU && !pushBar && !pushPubStatus && !catWrite && !tagWrite {
 		logFieldsIgnored(op)
 		return channel.Ack{ExternalID: op.ExternalID} // nothing of ours changed (an empty changed): no request
 	}
@@ -875,7 +889,7 @@ func listingUpsert(op channel.OutboxOp) channel.Ack {
 			in[kStatus] = st
 		}
 	}
-	if !writeVariant && len(in) == 1 && !moveColl && cat.Meta == "" {
+	if !writeVariant && len(in) == 1 && !moveColl && !tagWrite && cat.Meta == "" {
 		logFieldsIgnored(op)
 		return channel.Ack{ExternalID: op.ExternalID} // already there: no write
 	}
@@ -928,11 +942,35 @@ func listingUpsert(op channel.OutboxOp) channel.Ack {
 		}
 	}
 	if moveColl {
+		// A collection the item still has as a TAG is never left (ut-docs#7870): the
+		// move is then add-only, whatever the changed map says about tags.
+		if !pushTags {
+			itemTags, _ = payloadTags(p.Tags)
+		}
+		for _, t := range itemTags {
+			if sameTitle(t, moveFrom) {
+				moveFrom = ""
+			}
+		}
 		if bad := moveOrRename(pr.ID, moveFrom, wantType, op.ID); bad != nil {
 			if bad.Error != nil && bad.Error.Retryable {
 				return *bad // the type is written; the repeat finds nothing to change but the collection
 			}
 			hostLog(channel.LevelWarn, "listing.collection_not_moved", nil)
+		}
+	}
+	if tagWrite { // after the category move, so a tag titled like the collection just left is joined again
+		if bad := addTags(pr.ID, wantTags, op.ID); bad != nil {
+			if bad.Error != nil && bad.Error.Retryable {
+				return *bad // everything else is written; the repeat only adds what is missing
+			}
+			// Refused for good (a plan without collections, a userError): logged once, no
+			// loop. With nothing else written the refusal is the op's answer; otherwise
+			// the other fields are there and the op is acked.
+			hostLog(channel.LevelWarn, "listing.tags_rejected", nil)
+			if !writeVariant && len(in) == 1 && !moveColl {
+				return *bad
+			}
 		}
 	}
 	logFieldsIgnored(op)
@@ -967,7 +1005,7 @@ func logFieldsIgnored(op channel.OutboxOp) {
 	}
 	n := 0
 	for _, k := range ignoredTop {
-		if _, ok := top[k]; ok && (!pushed || k != "description") {
+		if _, ok := top[k]; ok && (!pushed || (k != "description" && k != "tags")) {
 			n++
 		}
 	}

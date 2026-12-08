@@ -51,6 +51,14 @@ const (
 	// and the FIRST collection. collections needs first/last. Verified read-only
 	// against the Admin API 2026-10 (README rows).
 	fCategory = `productType category { name fullName } collections(first: 10, sortKey: TITLE) { nodes { title ruleSet { appliedDisjunctively } } } catMeta: metafield(namespace: $cns, key: $ckey) { value }`
+	// ut-docs#7870: the import and the doorbell re-read ALSO list every collection the
+	// product is in (manual and smart, the shop's order, at most collectionsAsked)
+	// under the alias allCollections: they go to the cloud as the listing's
+	// `collections` (it turns the ones that are not the category into item tags).
+	// The category pick keeps its own read above (fCategory: 10, by title, with the
+	// ruleSet; ut-docs#7848), and so does the price push (mVariantLookup).
+	collectionsAsked = "50"
+	fCollectionsAll  = `allCollections: collections(first: ` + collectionsAsked + `) { nodes { title } }`
 	// The product's primary image for the import: the first media (Product.featuredMedia,
 	// a Media; only a MediaImage has image { url }). Only its url and id are read.
 	fFeatured = `featuredMedia { id ... on MediaImage { image { url } } }`
@@ -64,7 +72,7 @@ const (
 	// Product.isGiftCard (ut-docs#7099, ADR-0220).
 	fGiftCard = `isGiftCard`
 	// The product fields an import row and a doorbell re-read share.
-	productFields = `id title descriptionHtml status updatedAt tags ` + fCategory + ` ` + fFeatured + ` ` + fMedia + ` ` + fGiftCard + ` variants(first: $vfirst) { ` + pageInfo + ` nodes { ` + variantFields + ` } }`
+	productFields = `id title descriptionHtml status updatedAt tags ` + fCategory + ` ` + fCollectionsAll + ` ` + fFeatured + ` ` + fMedia + ` ` + fGiftCard + ` variants(first: $vfirst) { ` + pageInfo + ` nodes { ` + variantFields + ` } }`
 	// What the name and status push decide from (ut-docs#5014), read ONCE per op:
 	// the title, the status, updatedAt (the "Shopify edited it later" guard) and
 	// the number of variants (a title is only written to a single-variant
@@ -215,14 +223,19 @@ var (
 		`currentAppInstallation { accessScopes { handle } } locations(first: 50) { nodes { id name ` + fLocationActive + ` } } ` +
 		`productsCount { count } ordersCount { count } }`}
 
-	qProducts = queryDef{Name: "Products", Cost: 710, Text: `query Products($first: Int!, $after: String, $vfirst: Int!, $cns: String!, $ckey: String!) { ` +
+	// Cost: productPage (3) x 249 = 747. A product is 178 points plus the category
+	// read of ut-docs#7848 (10 collections with their ruleSet and the metafield: 21)
+	// plus the 50 collection titles of ut-docs#7870. Four products would be 996:
+	// too close to the 1,000-point limit for a hand count, so the page is 3.
+	qProducts = queryDef{Name: "Products", Cost: 747, Text: `query Products($first: Int!, $after: String, $vfirst: Int!, $cns: String!, $ckey: String!) { ` +
 		`shop { currencyCode taxesIncluded } products(first: $first, after: $after, sortKey: ID) { ` + pageInfo +
 		` nodes { ` + productFields + ` } } }`}
 
 	// qProductsByID re-reads named products in ONE request (the product
 	// doorbell, ut-docs#7084): the same fields as the import, so a re-read row
 	// equals an imported row. A node that is null is gone or not readable.
-	qProductsByID = queryDef{Name: "ProductsByID", Cost: 890, Text: `query ProductsByID($ids: [ID!]!, $vfirst: Int!, $cns: String!, $ckey: String!) { ` +
+	// Cost: productsPerRead (3) x 249, as qProducts.
+	qProductsByID = queryDef{Name: "ProductsByID", Cost: 747, Text: `query ProductsByID($ids: [ID!]!, $vfirst: Int!, $cns: String!, $ckey: String!) { ` +
 		`shop { currencyCode taxesIncluded } nodes(ids: $ids) { ... on Product { ` + productFields + ` } } }`}
 
 	// Webhook subscriptions (ut-docs#7084). webhookSubscriptions lists only
