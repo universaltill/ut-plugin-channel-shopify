@@ -113,11 +113,11 @@ func sameHookOwner(old, url string) bool {
 }
 
 type whSub struct {
-	ID       string `json:"id"`
-	Topic    string `json:"topic"`
-	Endpoint struct {
-		Callback string `json:"callbackUrl"`
-	} `json:"endpoint"`
+	ID    string `json:"id"`
+	Topic string `json:"topic"`
+	// URI is an https address, or a Pub/Sub or EventBridge name, which is
+	// never ours (callbackUrl and endpoint are deprecated in 2026-10).
+	URI string `json:"uri"`
 }
 
 type whUserError struct {
@@ -196,18 +196,18 @@ func ensureTopic(topic, url string, subs []whSub) channel.TopicState {
 	var ours *whSub
 	for i := range subs {
 		s := &subs[i]
-		if s.Topic != enum || s.Endpoint.Callback == "" {
+		if s.Topic != enum || s.URI == "" {
 			continue
 		}
-		if s.Endpoint.Callback == url {
+		if s.URI == url {
 			return channel.TopicState{State: channel.TopicAlready}
 		}
-		if ours == nil && sameHookOwner(s.Endpoint.Callback, url) && okGID(tWebhook, s.ID) {
+		if ours == nil && sameHookOwner(s.URI, url) && okGID(tWebhook, s.ID) {
 			ours = s
 		}
 	}
 	input := func(withFields bool) map[string]any {
-		m := map[string]any{"callbackUrl": url, "format": "JSON"}
+		m := map[string]any{"uri": url, "format": "JSON"}
 		if withFields {
 			m["includeFields"] = includeFieldsOf(topic)
 		}
@@ -247,7 +247,7 @@ func ensureTopic(topic, url string, subs []whSub) channel.TopicState {
 			}
 			continue // retry without includeFields: the id-keyed dedupe makes both safe
 		}
-		if ours == nil && userErrorOn(p.UserErrors, "callbackUrl") && strings.Contains(strings.ToLower(p.UserErrors[0].Message), "taken") {
+		if ours == nil && userErrorOn(p.UserErrors, "uri") && strings.Contains(strings.ToLower(p.UserErrors[0].Message), "taken") {
 			return channel.TopicState{State: channel.TopicAlready}
 		}
 		code := "shopify_error"

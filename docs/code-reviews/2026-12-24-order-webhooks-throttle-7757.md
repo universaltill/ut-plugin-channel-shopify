@@ -1,6 +1,6 @@
 # 0.13.0: order webhooks and the bucket report (ut-docs#7772, #4914, #4774, #4934)
 
-Independent review: pending.
+Independent review: 2026-12-24, findings H1, H3, M4 and three of the low ones concern this repo; fixed below.
 
 ## What changed
 - `channel.webhook.register.ask` also subscribes `orders/create`, `orders/updated` and `app/uninstalled`.
@@ -27,5 +27,31 @@ README rows "Order webhooks" and "Bucket report" are to be checked on the develo
 Red first: `request 1 reported <nil>, want the bucket of the answer before it`;
 `orders/create: {State:unsupported Code:}, want registered`.
 
+## After the independent review
+- **H3** The first sweep started at the shop's oldest order, 4 per 15 minutes. It now starts at the
+  connect time the host names, skips older orders, and answers `more` when orders are left.
+  Red: `the first tick submitted 4 orders (...), want the one placed after the connect`;
+  `4 orders in 1 ticks, want 9 in 3`.
+- **H1** The tick counts old orders that are still open when the host asks. The host decides what to do.
+  Red: `open orders <nil>, want an exact count`.
+- **M4** Deactivated locations are asked for and listed as not active.
+  Red: `locations [{... 7001 ...}], want the second one listed and inactive`.
+- **Low** `uri` instead of the deprecated `callbackUrl`; an uninstall carries `occurred_at` from
+  `X-Shopify-Triggered-At`, so the host can ignore one from before a reconnect.
+
+**Known limit.** Without `read_all_orders` Shopify shows 60 days of orders. An older order that is still
+open is not counted.
+
+## Prove on a development store first
+1. The filtered webhooks register with only the three fields, and no other field arrives.
+2. The real cost of each query (`extensions.cost`), first `Orders` and `OpenOrders`.
+3. An order open at the connect, with both starting stocks (own count, Shopify's stock).
+4. A partial refund with and without restock, a cancel after shipping, order edits, tips, duties.
+5. Uninstall, `shop/redact`, reconnect.
+6. A bulk edit of 200 orders while a second shop takes orders.
+
+## Release order
+ut-cloud, then ut-my-shop, this plugin last. Merging here releases 0.13.0.
+
 ## Not changed
-The tick still reads at most 4 orders, because Shopify's real query cost was never measured.
+The tick still reads at most 4 orders per ask, because Shopify's real query cost was never measured.

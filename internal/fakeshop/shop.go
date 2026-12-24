@@ -197,7 +197,7 @@ type Shop struct {
 	locations    []string
 	locID        map[int]string    // ConnectTest only: the id reported for location i (0-based)
 	locName      map[int]string    // ConnectTest only: the name reported for location i
-	locOff       map[int]bool      // deactivated locations: left out of the ConnectTest answer
+	locOff       map[int]bool      // deactivated locations: listed only with includeInactive: true
 	levels       map[string]*level // variantID + "@" + locationID
 	orders       []Order
 	reqs         []Request
@@ -505,8 +505,8 @@ func (s *Shop) Locations() []string {
 }
 
 // SetLocationActive deactivates (or reactivates) location n (1-based) for the
-// connect test: like Shopify's locations default (includeInactive: false), a
-// deactivated location is left out of the answer.
+// shop: like Shopify's locations default (includeInactive: false), a
+// deactivated location is left out unless the query asks for inactive ones.
 func (s *Shop) SetLocationActive(n int, active bool) {
 	s.mu.Lock()
 	s.locOff[n-1] = !active

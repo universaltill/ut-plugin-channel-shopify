@@ -71,7 +71,7 @@ rounds:
 		hostLog(channel.LevelInfo, "listing.name_skipped_multi_variant", map[string]any{"count": spent.multiVariantSkipped})
 	}
 	if pullOrdersAfterDrain {
-		if _, err := pullOrders(); err != nil {
+		if _, _, err := pullOrders(); err != nil {
 			logErr("outbox.stale_orders_failed", err)
 		}
 	}

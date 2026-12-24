@@ -45,14 +45,17 @@ const (
 // two orders) is an upper bound, and the real cost
 // (extensions.cost.actualQueryCost) is only known after the development store
 // run (README, "Verify first on the dev store"). Until then a tick reads at
-// most orderPage*maxOrderPages = 4 orders per 15 minute tick, so a first
-// sweep of 1,000 orders takes about 62 hours. Nothing is lost, the sweep only
-// lags (and webhook fetches still deliver changed orders sooner). After the
-// dev store run: read actualQueryCost, raise orderPage and maxOrderPages,
+// most orderPage*maxOrderPages = 4 orders. A shop with more says so in the
+// answer ("more"), and the host asks again at its next pass instead of after
+// 15 minutes (ut-docs#7757): 4 orders every 2 minutes are 2,880 a day. The
+// first sweep starts when the shop connected, never at its oldest order. After
+// the dev store run: read actualQueryCost, raise orderPage and maxOrderPages,
 // lower the cost hint.
 const (
 	orderPage     = 2
 	maxOrderPages = 2 // per tick; the rest resumes from orders.after
+	// maxOpenCount bounds the count of old open orders; more is "at least".
+	maxOpenCount = 1000
 	// maxFetchIDs is the most resource ids the host hands one fetch ask. A fetch
 	// reads what its budget allows and defers the rest to the tick sweep.
 	maxFetchIDs = 250
