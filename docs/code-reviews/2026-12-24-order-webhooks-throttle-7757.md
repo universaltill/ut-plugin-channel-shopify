@@ -65,3 +65,11 @@ Three of the reviewer's 13 mutations survived. Tests now kill all 13.
   can never stop at the same order on every ask. A test pins this, so a later cost change cannot break it unnoticed.
 No code changed in this round, tests only. The full ten-step development store plan is in ut-docs
 `reference/provider-sandboxes.md`.
+
+## Third review (2026-12-24, R1)
+- **R1** A create that finds the shop's own product by SKU only linked it, but its answer said nothing about that, so
+  the cloud took the product for one it made and offered it the shelf's number (Shopify had 7, 3 in an old open
+  order; it would be told 10). The ack now says `linked: true` for a link and `linked: false` for a product the
+  plugin made or resumed (sales-channel-v1 §8.5, Proposed). Red: `TestACreateSaysWhetherItLinkedOrMadeTheProduct`
+  (`Linked:<nil>`). Needs the SDK's `Ack.Linked` (universal-till#3152). go.mod points at that PR's commit until it
+  is merged, then it is pinned to main. The cloud must be deployed first: an older host refuses the unknown field.
