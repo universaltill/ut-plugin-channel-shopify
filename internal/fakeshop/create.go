@@ -26,6 +26,19 @@ func (s *Shop) SetIndexLag(n int) {
 	s.mu.Unlock()
 }
 
+// HideFromSearch makes an existing product invisible to the next n search
+// calls, as if Shopify's index had not caught up with it (a tag search misses
+// it, a later SKU search finds it).
+func (s *Shop) HideFromSearch(productID string, n int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := range s.products {
+		if s.products[i].ID == productID {
+			s.products[i].VisibleAt = s.searchCalls + n + 1
+		}
+	}
+}
+
 // SetFuzzySearch makes variant search answer every variant whose SKU or
 // barcode CONTAINS the term, as Shopify's ranking may: the adapter must compare
 // the returned values itself.

@@ -83,3 +83,12 @@ No code changed in this round, tests only. The full ten-step development store p
   it as it skips the item marker.
 - **Low** The plugin sends `linked` only when the outbox ask lists it in `ack_fields`: an older host refuses the
   unknown field (-4) and the operation would come back for ever. Red: `older host: ... want no linked`.
+
+## Fifth review (2026-12-24)
+- The SKU search path ("not yet in the tag index") now applies the same op-tag check as the tag search: a product
+  carrying our item tag is resumed only by the op that made it or an attempt the cloud names; otherwise it is linked
+  (`linked: true`), nothing written (`linkedAck`, shared with the tag path). Red:
+  `TestAnEarlierLifeFoundBySKUIsLinkedNotResumed` (linked false). `TestANamedAttemptFoundBySKUIsResumed` guards the
+  other side; both mutations (`if false` / `if true` in place of `resumableBy`) are killed. The fake shop gained
+  `HideFromSearch` to model a lagging index for one existing product.
+- go.mod still pins the SDK to the PR 3152 pseudo-version; it is re-pinned to till main once 3152 merges.

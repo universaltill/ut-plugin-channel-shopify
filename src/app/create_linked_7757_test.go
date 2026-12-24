@@ -81,3 +81,48 @@ func TestAnOlderHostGetsNoLinked(t *testing.T) {
 		t.Fatalf("older host: %+v (linked %v), want no linked", a, a.Linked)
 	}
 }
+
+// review round 5: the same rule on the SKU search, when Shopify's tag index has
+// not caught up: a product of an earlier connection found by its SKU, still
+// carrying our item tag, is linked, not resumed. All data is invented.
+func TestAnEarlierLifeFoundBySKUIsLinkedNotResumed(t *testing.T) {
+	e := newEnv(t, fakeshop.Options{})
+	op := createFixture(t, "single")
+	first := e.outbox(op)[op.ID]
+	if first.Error != nil {
+		t.Fatalf("first create %+v", first)
+	}
+	before := e.shop.Writes()
+	e.shop.HideFromSearch(e.shop.ProductOfVariant(first.ExternalID), 1)
+	later := createFixture(t, "single")
+	later.ID = "op-of-a-later-life"
+	a := e.outbox(later)[later.ID]
+	if a.Error != nil || a.ExternalID != first.ExternalID || a.Linked == nil || !*a.Linked {
+		t.Fatalf("found by SKU %+v (linked %v), want the same variant, linked true", a, a.Linked)
+	}
+	if e.shop.Writes() != before || e.shop.Creates() != 1 {
+		t.Fatalf("a linked product was written (writes %d -> %d, creates %d)", before, e.shop.Writes(), e.shop.Creates())
+	}
+}
+
+// The named attempt's product found by its SKU (the tag index lags) is still
+// resumed: the op-tag check lets our own attempt through.
+func TestANamedAttemptFoundBySKUIsResumed(t *testing.T) {
+	e := newEnv(t, fakeshop.Options{})
+	op := createFixture(t, "single")
+	if a := e.outbox(op)[op.ID]; a.Error != nil {
+		t.Fatalf("first %+v", a) // its answer never reached the cloud, which names it below
+	}
+	ids := e.shop.ProductsWithTag("ut:op:" + op.ID)
+	if len(ids) != 1 {
+		t.Fatalf("setup: products %v", ids)
+	}
+	e.shop.HideFromSearch(ids[0], 1)
+	next := createFixture(t, "single")
+	next.ID = "op-superseding"
+	next.Payload = []byte(strings.Replace(string(next.Payload), `{`, `{"attempts":["`+op.ID+`"],`, 1))
+	a := e.outbox(next)[next.ID]
+	if a.Error != nil || a.Linked == nil || *a.Linked || e.shop.Creates() != 1 {
+		t.Fatalf("named attempt by SKU %+v (linked %v) creates %d, want a resume", a, a.Linked, e.shop.Creates())
+	}
+}

@@ -507,6 +507,18 @@ func listingCreate(op channel.OutboxOp) channel.Ack {
 	return finishCreate(op, p, mine)
 }
 
+// linkedAck links a product of ours that this create may not resume (an
+// earlier connection's, or an attempt the cloud does not name): linked true,
+// nothing written.
+func linkedAck(st *productState) *channel.Ack {
+	linked := true
+	a := channel.Ack{ExternalID: st.Variants.Nodes[0].ID, Linked: &linked}
+	if timeRe.MatchString(st.UpdatedAt) {
+		a.ExternalVersion = st.UpdatedAt
+	}
+	return &a
+}
+
 // lookupExisting is steps 4 of the design: our tag, then SKU, then barcode.
 // It returns our own product to resume, or an ack that links a foreign one, or
 // an ack that refuses; all three nil means "nothing found: create".
@@ -554,12 +566,7 @@ func lookupExisting(op channel.OutboxOp, p createPayload, tag string) (m *ours, 
 				// Ours from an earlier connection (the cloud's listing is gone),
 				// or from an attempt the cloud does not name: the shop's product
 				// now. Linked, nothing written (review round 4 M1).
-				linked := true
-				a := channel.Ack{ExternalID: st.Variants.Nodes[0].ID, Linked: &linked}
-				if timeRe.MatchString(st.UpdatedAt) {
-					a.ExternalVersion = st.UpdatedAt
-				}
-				return nil, &a, nil
+				return nil, linkedAck(st), nil
 			}
 			return &ours{productID: tagged[0], variant0: st.Variants.Nodes[0].ID}, nil, nil
 		}
@@ -593,7 +600,20 @@ func lookupExisting(op channel.OutboxOp, p createPayload, tag string) (m *ours, 
 		for _, h := range hits {
 			byKey[i][h.ID] = true
 			if h.Product != nil && hasTag(h.Product.Tags, tag) { // our own product, not yet in the tag index
-				return &ours{productID: h.Product.ID, variant0: h.ID}, nil, nil
+				if resumableBy(h.Product.Tags, op, p) {
+					return &ours{productID: h.Product.ID, variant0: h.ID}, nil, nil
+				}
+				// The same rule as the tag search: an earlier connection's
+				// product is linked, not resumed (review round 5).
+				st, err := readProduct(h.Product.ID)
+				if err != nil {
+					a := failFor(err)
+					return nil, nil, &a
+				}
+				if st == nil {
+					return refuse("ambiguous_match", false)
+				}
+				return nil, linkedAck(st), nil
 			}
 		}
 		if a := note(hits); a != nil {
