@@ -178,8 +178,11 @@ connection's verified account and adds the access token.
   any request (title, description, SKU/barcode, price > 0 `invalid_price`, shop currency, tax basis (`tax_included` must equal the shop's taxes-included flag, else `tax_basis_mismatch`),
   at most 3 options and 100 variants `variant_limit`, option/variant shape `invalid_payload`). Then it
   LOOKS first, read-only and compared exactly in code (trimmed, case-insensitive): our own tag
-  `ut:<cloud id>` (resume), then the first variant's SKU, then its first barcode (a product that is not ours
-  is LINKED and nothing is written to it). More than one match, SKU and barcode on different variants, an
+  `ut:<cloud id>`, then the first variant's SKU, then its first barcode (a product that is not ours
+  is LINKED and nothing is written to it). A tagged product is RESUMED only when it also carries
+  `ut:op:<op id>` of this operation or of an earlier attempt the cloud names in `attempts`; one from an earlier
+  connection is LINKED like a foreign one (ut-docs#7757 review round 4). The ack says `linked` true or false,
+  only to a host that lists it in the outbox ask's `ack_fields`. More than one match, SKU and barcode on different variants, an
   archived hit, a second tagged product, more than two result pages, or (grouped) a SKU hit on another
   variant: `ambiguous_match`, nothing written. Otherwise `productCreate` as a DRAFT with our tag and the first
   variant's option values only (no Idempotency-Key: a retry finds the product by cursor `create.pending`

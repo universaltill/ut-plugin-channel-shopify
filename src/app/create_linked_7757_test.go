@@ -3,6 +3,7 @@
 package app_test
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/universaltill/ut-plugin-channel-shopify/internal/fakeshop"
@@ -25,5 +26,58 @@ func TestACreateSaysWhetherItLinkedOrMadeTheProduct(t *testing.T) {
 	a = e.outbox(op)[op.ID]
 	if a.Error != nil || a.ExternalID == "" || a.Linked == nil || *a.Linked {
 		t.Fatalf("made: %+v (linked %v), want a new variant and linked false", a, a.Linked)
+	}
+}
+
+// review round 4 M1: a product this cloud made in an earlier connection (its
+// tag is still at the shop, the cloud's listing was erased) is the shop's
+// product now: a new create links it (linked true) and writes nothing to it.
+// Only the create that made it, or an earlier attempt of the same item the
+// cloud names, resumes it. All data is invented.
+func TestAProductOfAnEarlierLifeIsLinkedNotResumed(t *testing.T) {
+	e := newEnv(t, fakeshop.Options{})
+	op := createFixture(t, "single")
+	first := e.outbox(op)[op.ID]
+	if first.Error != nil || first.Linked == nil || *first.Linked {
+		t.Fatalf("first create %+v", first)
+	}
+	before := e.shop.Writes()
+	later := createFixture(t, "single")
+	later.ID = "op-of-a-later-life"
+	a := e.outbox(later)[later.ID]
+	if a.Error != nil || a.ExternalID != first.ExternalID || a.Linked == nil || !*a.Linked {
+		t.Fatalf("later life %+v (linked %v), want the same variant, linked true", a, a.Linked)
+	}
+	if e.shop.Writes() != before || e.shop.Creates() != 1 {
+		t.Fatalf("a linked product was written (writes %d -> %d, creates %d)", before, e.shop.Writes(), e.shop.Creates())
+	}
+}
+
+// An earlier attempt of the same item that the cloud names (an op superseded
+// after its answer was lost) is resumed: it is ours.
+func TestAnEarlierAttemptTheCloudNamesIsResumed(t *testing.T) {
+	e := newEnv(t, fakeshop.Options{})
+	e.shop.LoseAnswer("ProductCreate", 1)
+	op := createFixture(t, "single")
+	if a := e.outbox(op)[op.ID]; a.Error == nil || !a.Error.Retryable {
+		t.Fatalf("first %+v", a)
+	}
+	next := createFixture(t, "single")
+	next.ID = "op-superseding"
+	next.Payload = []byte(strings.Replace(string(next.Payload), `{`, `{"attempts":["`+op.ID+`"],`, 1))
+	a := e.outbox(next)[next.ID]
+	if a.Error != nil || a.Linked == nil || *a.Linked || e.shop.Creates() != 1 {
+		t.Fatalf("named attempt %+v (linked %v) creates %d, want a resume", a, a.Linked, e.shop.Creates())
+	}
+}
+
+// review round 4 (low): a host that does not list linked refuses an ack that
+// carries it (-4), which would block the queue: the plugin leaves it out.
+func TestAnOlderHostGetsNoLinked(t *testing.T) {
+	e := newEnv(t, fakeshop.Options{})
+	op := createFixture(t, "single")
+	a := e.outboxOlderHost(op)[op.ID]
+	if a.Error != nil || a.ExternalID == "" || a.Linked != nil {
+		t.Fatalf("older host: %+v (linked %v), want no linked", a, a.Linked)
 	}
 }

@@ -73,3 +73,13 @@ No code changed in this round, tests only. The full ten-step development store p
   plugin made or resumed (sales-channel-v1 §8.5, Proposed). Red: `TestACreateSaysWhetherItLinkedOrMadeTheProduct`
   (`Linked:<nil>`). Needs the SDK's `Ack.Linked` (universal-till#3152). go.mod points at that PR's commit until it
   is merged, then it is pinned to main. The cloud must be deployed first: an older host refuses the unknown field.
+
+## Fourth review (2026-12-24, M1 and low)
+- **M1** A product this cloud made in an earlier connection (our tag still at the shop, the cloud's listing erased)
+  was resumed and answered `linked: false`, so the cloud would treat it as its own and tell it the till's number.
+  A create now also tags `ut:op:<op id>`. A tagged product is resumed only by that operation or an earlier attempt the
+  cloud names in the new payload field `attempts`; otherwise it is linked (`linked: true`) and nothing is written.
+  Red: `later life ... want the same variant, linked true`. `ut:op:` starts with `ut:`, so every tag reader skips
+  it as it skips the item marker.
+- **Low** The plugin sends `linked` only when the outbox ask lists it in `ack_fields`: an older host refuses the
+  unknown field (-4) and the operation would come back for ever. Red: `older host: ... want no linked`.

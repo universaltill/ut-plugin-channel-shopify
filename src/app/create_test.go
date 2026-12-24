@@ -90,7 +90,7 @@ func TestCreateSingleDraftSequenceAndAck(t *testing.T) {
 	pid := productIDOf(t, e, a.ExternalID)
 	pi, _ := e.shop.Product(pid)
 	if pi.Title != "Plain mug" || pi.Status != "DRAFT" || pi.ProductType != "Mugs" || pi.DescriptionHTML != "<p>Stoneware</p>" ||
-		!reflect.DeepEqual(pi.Tags, []string{"ut:" + singleCloudID}) {
+		!reflect.DeepEqual(pi.Tags, []string{"ut:" + singleCloudID, "ut:op:" + op.ID}) {
 		t.Errorf("product %+v", pi)
 	}
 	vs := e.shop.VariantsOf(pid)
