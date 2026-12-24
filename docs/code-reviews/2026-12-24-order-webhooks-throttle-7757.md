@@ -55,3 +55,13 @@ ut-cloud, then ut-my-shop, this plugin last. Merging here releases 0.13.0.
 
 ## Not changed
 The tick still reads at most 4 orders per ask, because Shopify's real query cost was never measured.
+
+## Second review (2026-12-24): test gaps
+Three of the reviewer's 13 mutations survived. Tests now kill all 13.
+- A capped count (`AT_LEAST`) is reported as a lower bound (`more`). Before, a mutation dropping it survived.
+- A tick stopped by its budget answers `more`.
+- Only an uninstall carries `occurred_at`; an order event with the header does not.
+- The first order of an ask always fits the ask's cap (560 + 2 x 250 = 1060 of 1800 points), so a catch-up
+  can never stop at the same order on every ask. A test pins this, so a later cost change cannot break it unnoticed.
+No code changed in this round, tests only. The full ten-step development store plan is in ut-docs
+`reference/provider-sandboxes.md`.
