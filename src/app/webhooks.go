@@ -10,9 +10,9 @@ import (
 
 // channel.webhook.register.ask (ut-docs#7084, contract v1 additive). The host
 // gives a callback address and the topics the manifest declares; the adapter
-// ensures the subscriptions it can create through the Admin API (the three
-// product topics) and says "unsupported" for the rest (the GDPR topics are
-// app configuration; app/uninstalled and orders/* are not registered yet).
+// ensures the subscriptions it can create through the Admin API (products,
+// stock, orders and the uninstall) and says "unsupported" for the rest (the
+// privacy topics are app configuration, not a subscription).
 //
 // Rules, each pinned by webhook_register_7084_test.go:
 //   - idempotent: a list first; the same address present = "already"; a
@@ -24,7 +24,7 @@ import (
 //     app is uninstalled.
 //   - the callback address (it holds the connection's opaque ref) is never
 //     logged or answered; failures are stable codes (scope_missing,
-//     topic_not_allowed, throttled, shopify_error), never Shopify's text.
+//     topic_not_allowed, fields_refused, throttled, shopify_error), never Shopify's text.
 
 // registrable maps the manifest's topic to Shopify's enum value.
 var registrable = map[string]string{
@@ -33,7 +33,17 @@ var registrable = map[string]string{
 	"products/delete": "PRODUCTS_DELETE",
 	// ADR-0243: the stock doorbell. The body names the inventory item; the levels are re-read.
 	"inventory_levels/update": "INVENTORY_LEVELS_UPDATE",
+	// ut-docs#7772: a new, cancelled or refunded order reaches the shop at once
+	// (orders/updated: "whenever an order is updated"); without them it waits for the tick. Scope: read_orders, held.
+	"orders/create":   "ORDERS_CREATE",
+	"orders/updated":  "ORDERS_UPDATED",
+	"app/uninstalled": "APP_UNINSTALLED",
 }
+
+// personalTopics carry the buyer's name, address, email and phone when Shopify
+// sends the whole body. They are subscribed ONLY with the field filter, never
+// without it: a refused filter leaves the topic failed and the tick reads the orders.
+var personalTopics = map[string]bool{"orders/create": true, "orders/updated": true}
 
 const (
 	hookPathPrefix = "/hooks/channel/"
@@ -48,6 +58,20 @@ var webhookInclude = []string{"id", "admin_graphql_api_id", "updated_at"}
 // webhookIncludeStock is the least the stock doorbell needs: the inventory item
 // (an inventory_levels/update body has no product id).
 var webhookIncludeStock = []string{"inventory_item_id", "location_id", "updated_at"}
+
+// webhookIncludeShop: an uninstall names nothing but the shop, which the signed
+// delivery's header carries; the body is not read.
+var webhookIncludeShop = []string{"id"}
+
+func includeFieldsOf(topic string) []string {
+	switch topic {
+	case "inventory_levels/update":
+		return webhookIncludeStock
+	case "app/uninstalled":
+		return webhookIncludeShop
+	}
+	return webhookInclude
+}
 
 // callbackRe is the shape of the host's hook address: https, a plain host, no
 // userinfo, query or fragment, and a path under /hooks/channel/ of non-empty
@@ -185,10 +209,7 @@ func ensureTopic(topic, url string, subs []whSub) channel.TopicState {
 	input := func(withFields bool) map[string]any {
 		m := map[string]any{"callbackUrl": url, "format": "JSON"}
 		if withFields {
-			m["includeFields"] = webhookInclude
-			if topic == "inventory_levels/update" {
-				m["includeFields"] = webhookIncludeStock
-			}
+			m["includeFields"] = includeFieldsOf(topic)
 		}
 		return m
 	}
@@ -220,6 +241,10 @@ func ensureTopic(topic, url string, subs []whSub) channel.TopicState {
 		}
 		// Only a code leaves this function: the message can echo the address.
 		if withFields && userErrorOn(p.UserErrors, "includeFields") {
+			if personalTopics[topic] {
+				hostLog(channel.LevelWarn, "webhook.refused", map[string]any{"code": "fields_refused"})
+				return channel.TopicState{State: channel.TopicFailed, Code: "fields_refused"}
+			}
 			continue // retry without includeFields: the id-keyed dedupe makes both safe
 		}
 		if ours == nil && userErrorOn(p.UserErrors, "callbackUrl") && strings.Contains(strings.ToLower(p.UserErrors[0].Message), "taken") {

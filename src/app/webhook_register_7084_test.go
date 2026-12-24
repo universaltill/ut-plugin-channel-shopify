@@ -34,7 +34,7 @@ func (e *env) register(url string, topics []string, mode string) (channel.Webhoo
 
 func TestRegisterCreatesOneSubscriptionPerProductTopicAndIsIdempotent(t *testing.T) {
 	e := newEnv(t, fakeshop.Options{})
-	all := append([]string{"orders/create", "app/uninstalled", "customers/redact"}, productTopics...)
+	all := append([]string{"shop/redact", "customers/data_request", "customers/redact"}, productTopics...)
 	for i := 0; i < 3; i++ {
 		got, err := e.register(cb, all, channel.WebhookModeEnsure)
 		if err != nil {
@@ -49,7 +49,7 @@ func TestRegisterCreatesOneSubscriptionPerProductTopicAndIsIdempotent(t *testing
 				t.Fatalf("run %d %s: %+v", i, tp, got.Topics[tp])
 			}
 		}
-		for _, tp := range []string{"orders/create", "app/uninstalled", "customers/redact"} {
+		for _, tp := range []string{"shop/redact", "customers/data_request", "customers/redact"} {
 			if got.Topics[tp].State != channel.TopicUnsupported {
 				t.Fatalf("%s: %+v", tp, got.Topics[tp])
 			}

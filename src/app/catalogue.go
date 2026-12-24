@@ -253,7 +253,7 @@ func importProducts(st *importStats) (finished bool, err error) {
 		if err := cursorSet(curProducts, []byte(next)); err != nil {
 			return false, err
 		}
-		hostLog(channel.LevelInfo, "import.page", map[string]any{"records": len(listings), "skipped": st.skipped, "cost_left": int64(lastCost.Available)})
+		hostLog(channel.LevelInfo, "import.page", map[string]any{"records": len(listings), "skipped": st.skipped, "cost_left": bucketLeft()})
 		if next == "" {
 			return true, nil
 		}

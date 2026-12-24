@@ -47,6 +47,8 @@ type Seen struct {
 	Body     []byte
 	CostHint int  // channel_http cost_hint, the pacing hint (0 = none)
 	Denied   bool // the emulator answered -2
+	// Throttle is the cost bucket the adapter reported with the request (nil: none).
+	Throttle *channel.Throttle
 }
 
 // TB is the part of testing.TB the emulator needs, so the suite can also be
@@ -189,7 +191,7 @@ func (e *Emulator) http(req channel.HTTPRequest) (channel.HTTPResponse, error) {
 	e.mu.Lock()
 	e.httpCalls++
 	over := e.httpCalls > MaxHTTPCallsPerAsk
-	rec := Seen{Method: req.Method, URL: e.expand(req.URL), Header: req.Headers, Body: req.Body, CostHint: req.CostHint}
+	rec := Seen{Method: req.Method, URL: e.expand(req.URL), Header: req.Headers, Body: req.Body, CostHint: req.CostHint, Throttle: req.Throttle}
 	e.mu.Unlock()
 	deny := func() (channel.HTTPResponse, error) {
 		rec.Denied = true

@@ -238,6 +238,7 @@ type Shop struct {
 	jobs                              map[string]*cancelJob
 	pending                           map[string]string // order id -> job id of a cancel still running
 	hooks                             map[string]func() // operation -> run once, just before the next such mutation
+	bucket                            *[3]float64       // SetBucket
 	subs                              []subscription    // webhook subscriptions of this app (ut-docs#7084)
 	subSeq                            int
 	refuseInclude                     bool
@@ -974,20 +975,20 @@ func (s *Shop) graphql(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if msg, code := realAPIRefusal(req); msg != "" {
-		writeJSON(w, 200, map[string]any{"errors": []map[string]any{{"message": msg, "extensions": map[string]string{"code": code}}}, "extensions": costExt(0, 0)})
+		writeJSON(w, 200, map[string]any{"errors": []map[string]any{{"message": msg, "extensions": map[string]string{"code": code}}}, "extensions": s.costExt(0, 0)})
 		return
 	}
 	s.mu.Lock()
 	mismatch := keyMismatch(s.keyfp, req)
 	s.mu.Unlock()
 	if mismatch {
-		writeJSON(w, 200, map[string]any{"errors": []map[string]any{{"message": "The idempotency key was already used with different parameters.", "extensions": map[string]string{"code": "IDEMPOTENCY_KEY_PARAMETER_MISMATCH"}}}, "extensions": costExt(0, 0)})
+		writeJSON(w, 200, map[string]any{"errors": []map[string]any{{"message": "The idempotency key was already used with different parameters.", "extensions": map[string]string{"code": "IDEMPOTENCY_KEY_PARAMETER_MISMATCH"}}}, "extensions": s.costExt(0, 0)})
 		return
 	}
 	if s.opt.GraphQLThrottleEvery > 0 && n%s.opt.GraphQLThrottleEvery == 0 {
 		writeJSON(w, 200, map[string]any{
 			"errors":     []map[string]any{{"message": "Throttled", "extensions": map[string]string{"code": "THROTTLED"}}},
-			"extensions": costExt(0, 0),
+			"extensions": s.costExt(0, 0),
 		})
 		return
 	}
@@ -1028,7 +1029,7 @@ func (s *Shop) graphql(w http.ResponseWriter, r *http.Request) {
 	}
 	s.mu.Unlock()
 	if partial != "" { // the effect happened; a field of the answer failed to resolve
-		writeJSON(w, 200, map[string]any{"data": data, "errors": []map[string]any{{"message": partial, "extensions": map[string]string{"code": partial}}}, "extensions": costExt(0, 0)})
+		writeJSON(w, 200, map[string]any{"data": data, "errors": []map[string]any{{"message": partial, "extensions": map[string]string{"code": partial}}}, "extensions": s.costExt(0, 0)})
 		return
 	}
 	if lost { // the effect happened; the answer never arrives
@@ -1036,18 +1037,39 @@ func (s *Shop) graphql(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if gerr != "" {
-		writeJSON(w, 200, map[string]any{"errors": []map[string]any{{"message": gerr, "extensions": map[string]string{"code": gerr}}}, "extensions": costExt(0, 0)})
+		writeJSON(w, 200, map[string]any{"errors": []map[string]any{{"message": gerr, "extensions": map[string]string{"code": gerr}}}, "extensions": s.costExt(0, 0)})
 		return
 	}
 	if s.h.huge && req.OperationName == "Products" {
 		data = map[string]any{"shop": map[string]any{"currencyCode": s.opt.Currency}, "pad": strings.Repeat("x", 9<<20)}
 	}
-	writeJSON(w, 200, map[string]any{"data": data, "extensions": costExt(0, 0)})
+	writeJSON(w, 200, map[string]any{"data": data, "extensions": s.costExt(0, 0)})
 }
 
-func costExt(requested, actual int) map[string]any {
+func (s *Shop) costExt(requested, actual int) map[string]any {
 	return map[string]any{"cost": map[string]any{"requestedQueryCost": requested, "actualQueryCost": actual,
-		"throttleStatus": map[string]any{"maximumAvailable": 1000.0, "currentlyAvailable": 900.0, "restoreRate": 50.0}}}
+		"throttleStatus": s.bucketJSON()}}
+}
+
+// SetBucket sets the cost bucket every later answer reports
+// (extensions.cost.throttleStatus); all zero = the answers name no bucket.
+func (s *Shop) SetBucket(maximum, available, restore float64) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.bucket = &[3]float64{maximum, available, restore}
+}
+
+func (s *Shop) bucketJSON() any {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	b := [3]float64{2000, 1900, 100} // the documented bucket of a standard plan
+	if s.bucket != nil {
+		b = *s.bucket
+	}
+	if b == [3]float64{} {
+		return nil
+	}
+	return map[string]any{"maximumAvailable": b[0], "currentlyAvailable": b[1], "restoreRate": b[2]}
 }
 
 // SetGraphQLThrottle changes Options.GraphQLThrottleEvery while the shop runs

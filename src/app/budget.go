@@ -10,16 +10,15 @@ import (
 // import) a 30 second deadline, import 5 minutes (ut-cloud channelhost Call),
 // and a run killed at the deadline is lost work.
 //
-// What the host does and does not do: it does NOT yet pace requests by their
-// cost_hint. ut-cloud internal/channelhost/egress.go stores the hint and never
-// reads it; Egress.Do only retries a throttled request with back-off (500 ms
-// doubling, jittered, six attempts, 7.75 to 15.5 s in all) and then
-// dead-letters it. So the budgets below are accounting INSIDE the plugin:
-// call counts and Shopify-point sums that keep one ask small. Wall time is
-// bounded by the request count times the latency of each request, not by
-// points, and a throttle the back-off cannot clear ends the ask with an error
-// (the cursor or outbox is untouched, so the next ask resumes). A ut-cloud card
-// tracks the host pacing by cost_hint; until it lands nothing here waits.
+// The host paces a request by its cost_hint against the bucket the previous
+// answer of the ask reported (bucket in api.go; ut-cloud channelhost pacing.go,
+// ut-docs#4892/#4914): it waits for the points, and refuses with -5 a wait that
+// does not fit the ask's deadline (acked rate_limited, retryable). A request
+// without a report (the first of an ask) is not paced; there the host's
+// back-off on THROTTLED (500 ms doubling, six attempts) remains. The budgets
+// below are accounting INSIDE the plugin on top of that: call counts and
+// Shopify-point sums that keep one ask small. A refusal ends the ask with an
+// error and leaves the cursor or outbox untouched, so the next ask resumes.
 //
 // The budgets stop BETWEEN units of work, so every stop leaves the cursor or
 // the outbox exactly where the next ask resumes. The host-call counts bound the
@@ -88,6 +87,7 @@ func budgetedHandlers(h channel.Handlers) channel.Handlers {
 			spent.http, spent.host, spent.cost, spent.ignoredLogged = 0, 0, 0, false
 			spent.multiVariantSkipped = 0
 			madeCollections = nil
+			bucket = nil
 			pullOrdersAfterDrain = false
 			return f(ev)
 		}
