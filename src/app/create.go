@@ -590,7 +590,10 @@ func lookupExisting(p createPayload, tag string) (m *ours, link *channel.Ack, ba
 		}
 	}
 	for _, h := range distinct {
-		a := channel.Ack{ExternalID: h.ID}
+		// The shop's own product: linked, not made (ut-docs#7757). While the
+		// shop starts from Shopify's stock the cloud holds it until counted.
+		linked := true
+		a := channel.Ack{ExternalID: h.ID, Linked: &linked}
 		if timeRe.MatchString(h.Product.UpdatedAt) {
 			a.ExternalVersion = h.Product.UpdatedAt
 		}
@@ -744,7 +747,8 @@ func finishCreate(op channel.OutboxOp, p createPayload, m *ours) channel.Ack {
 	if fin == nil || !okGID(tVariant, fin.Variants.Nodes[0].ID) {
 		return fail("channel_error", true)
 	}
-	a := channel.Ack{ExternalID: fin.Variants.Nodes[0].ID}
+	made := false // our own product, made now or resumed (ut-docs#7757)
+	a := channel.Ack{ExternalID: fin.Variants.Nodes[0].ID, Linked: &made}
 	if timeRe.MatchString(fin.UpdatedAt) {
 		a.ExternalVersion = fin.UpdatedAt
 	}
