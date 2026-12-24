@@ -31,7 +31,12 @@ const (
 	ImportCostBudget  = importCostBudget
 	MaxTickStockPages = maxTickStockPages
 	MaxProductFetch   = productsPerRead * 6
+	MaxOpenCount      = maxOpenCount
 )
+
+// FirstOrderCost is the most the first order of an ask can cost: the orders
+// page and every extra line page it may need.
+var FirstOrderCost = qOrders.Cost + maxExtraLinePgs*qOrderLines.Cost
 
 // ParseMoney, FormatMoney and RateBP expose the money helpers to tests.
 func ParseMoney(a, c string) (int64, bool) { return parseMoney(a, c) }
