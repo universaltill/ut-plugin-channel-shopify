@@ -379,8 +379,8 @@ func TestCreateCarriesTagsAsCollectionsAndOnlyOurProductTag(t *testing.T) {
 	if got := e.shop.Collections(pid); !reflect.DeepEqual(got, []string{"Mugs", "Sale", "Gifts"}) {
 		t.Errorf("collections %v, want [Mugs Sale Gifts] (the category's, then the tags; Mugs once)", got)
 	}
-	if got := e.shop.Tags(pid); !reflect.DeepEqual(got, []string{"ut:c0a8f3d2-2b1e-4c55-9d6e-1a2b3c4d5e6f"}) {
-		t.Errorf("product tags %v, want only our marker", got)
+	if got := e.shop.Tags(pid); !reflect.DeepEqual(got, []string{"ut:c0a8f3d2-2b1e-4c55-9d6e-1a2b3c4d5e6f", "ut:op:x-tags"}) {
+		t.Errorf("product tags %v, want only our markers (item and operation)", got)
 	}
 }
 

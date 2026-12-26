@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -32,7 +33,15 @@ func overBudget() bool {
 // repeat carry the operation id as their idempotency key; the fulfilment and
 // cancel writes are made safe by reading the order first instead (see fulfil,
 // orderCancel, refundCreate in writeback.go).
-func drainOutbox(channel.Event) (any, error) {
+func drainOutbox(ev channel.Event) (any, error) {
+	// The optional ack fields this host lists (ut-docs#7757 review round 4): a
+	// host that does not list linked refuses an ack carrying it (-4), and the
+	// same operation would come back for ever, so it is left out.
+	var ask struct {
+		AckFields []string `json:"ack_fields"`
+	}
+	_ = ev.Decode(&ask) // an older host sends {}: no optional field
+	hostLinked := slices.Contains(ask.AckFields, "linked")
 	done := 0
 	var firstErr error
 rounds:
@@ -53,6 +62,9 @@ rounds:
 				break rounds // the rest stays queued for the next ask
 			}
 			ack := perform(op)
+			if !hostLinked {
+				ack.Linked = nil
+			}
 			spent.host++
 			if err := channel.OutboxAck(op.ID, ack); err != nil {
 				// The op was performed but not acknowledged. Stop: another
@@ -71,7 +83,7 @@ rounds:
 		hostLog(channel.LevelInfo, "listing.name_skipped_multi_variant", map[string]any{"count": spent.multiVariantSkipped})
 	}
 	if pullOrdersAfterDrain {
-		if _, err := pullOrders(); err != nil {
+		if _, _, err := pullOrders(); err != nil {
 			logErr("outbox.stale_orders_failed", err)
 		}
 	}

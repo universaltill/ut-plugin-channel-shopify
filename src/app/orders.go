@@ -14,6 +14,9 @@ const (
 	ordersSince  = "orders.since"
 	ordersAfter  = "orders.after"
 	ordersNewest = "orders.newest"
+	// ordersFrom is when the shop connected, as the host's tick said it: every
+	// sweep, the one after a lost stock write included, starts there.
+	ordersFrom = "orders.from"
 )
 
 type gqlMoney struct {
@@ -401,10 +404,24 @@ func asStrings(v any) []string {
 // (only with budget left) a resumable stock sweep. Stock is observed here and
 // not in the import because the host accepts stock_observed in a tick and
 // refuses it in a pull (ut-docs#6821).
-func tick(channel.Event) (any, error) {
-	n, err := pullOrders()
+func tick(ev channel.Event) (any, error) {
+	in := readTickInput(ev)
+	if err := startOrdersAt(in.Since); err != nil {
+		return nil, err
+	}
+	n, more, err := pullOrders()
 	if err != nil {
 		return nil, err
+	}
+	out := map[string]any{"orders": n, "more": more}
+	if in.CountOpen && in.Since != "" {
+		c, err := countOpenOrders(in.Since)
+		if err != nil {
+			// Left out, never zero: the host then keeps "not known".
+			logErr("orders.count_failed", err)
+		} else {
+			out["open_orders"] = c
+		}
 	}
 	m, err := sweepStock()
 	if err != nil {
@@ -413,33 +430,103 @@ func tick(channel.Event) (any, error) {
 		// tick resumes there.
 		logErr("stock.sweep_failed", err)
 	}
-	return map[string]any{"orders": n, "observed": m}, nil
+	out["observed"] = m
+	return out, nil
 }
 
-// sinceQuery is Shopify's search filter for "updated since". The timestamp is
-// the only value in it and passed timeRe; the whole string is a GraphQL
-// variable, never part of the query text.
-func sinceQuery(since string) (string, bool) {
-	if !timeRe.MatchString(since) {
-		return "", false
+// tickInput is what the host may add to a tick (contract section 6.1,
+// ut-docs#7757). A host that sends none of it gets the plain sweep.
+type tickInput struct {
+	// Since is when the shop connected: orders placed before it are not taken.
+	Since string `json:"since"`
+	// CountOpen asks how many orders placed before Since are still open.
+	CountOpen bool `json:"count_open"`
+}
+
+func readTickInput(ev channel.Event) tickInput {
+	var in tickInput
+	if ev.Decode(&in) != nil || !timeRe.MatchString(in.Since) {
+		return tickInput{}
 	}
-	return "updated_at:>='" + since + "'", true
+	return in
 }
 
-func pullOrders() (int, error) {
+// openOrders is how many old orders still have goods to send. More: at least
+// that many.
+type openOrders struct {
+	Count int64 `json:"count"`
+	More  bool  `json:"more"`
+}
+
+// countOpenOrders counts the orders placed before the shop connected that are
+// neither archived nor cancelled and not completely fulfilled. Their goods
+// stand in the shop and are sold. An app without read_all_orders sees the last
+// 60 days only (Shopify, access scopes), so an older open order is not in it.
+func countOpenOrders(before string) (openOrders, error) {
+	var d struct {
+		Count *struct {
+			Count     int64  `json:"count"`
+			Precision string `json:"precision"`
+		} `json:"ordersCount"`
+	}
+	vars := map[string]any{"query": "created_at:<'" + before + "' status:open -fulfillment_status:fulfilled", "limit": maxOpenCount}
+	if err := run(qOpenOrders, vars, "", &d); err != nil {
+		return openOrders{}, err
+	}
+	if d.Count == nil || d.Count.Count < 0 {
+		return openOrders{}, errors.New("channel answered no count")
+	}
+	return openOrders{Count: d.Count.Count, More: d.Count.Precision != "EXACT"}, nil
+}
+
+// ordersQuery is Shopify's search filter for "updated since, and placed since
+// the shop connected". The timestamps are the only values in it and passed
+// timeRe; the whole string is a GraphQL variable, never part of the query text.
+func ordersQuery(since, from string) string {
+	if since == "" {
+		since = from
+	}
+	if !timeRe.MatchString(since) {
+		return ""
+	}
+	q := "updated_at:>='" + since + "'"
+	if from != "" {
+		q += " created_at:>='" + from + "'"
+	}
+	return q
+}
+
+// startOrdersAt keeps the start the host named. A half-read sweep under
+// another start is dropped: its page cursor belongs to another query.
+func startOrdersAt(from string) error {
+	if from == "" || from == cursor(ordersFrom, timeRe) {
+		return nil
+	}
+	for _, k := range []string{ordersAfter, ordersNewest} {
+		if err := cursorSet(k, nil); err != nil {
+			return err
+		}
+	}
+	return cursorSet(ordersFrom, []byte(from))
+}
+
+// pullOrders reads the orders updated since the cursor; without a cursor it
+// starts when the shop connected (no such time known: the whole history).
+// more says the budget ended before the orders did.
+func pullOrders() (total int, more bool, err error) {
+	from := cursor(ordersFrom, timeRe)
 	since := cursor(ordersSince, timeRe)
 	after := cursor(ordersAfter, cursorRe)
 	newest := cursor(ordersNewest, timeRe)
 	if newest == "" {
 		newest = since
 	}
-	total := 0
 	for pages := 0; pages < maxOrderPages; pages++ {
 		if pages > 0 && spent.cost+qOrders.Cost > askCostBudget {
 			break // the rest resumes from orders.after next ask
 		}
 		vars := map[string]any{"first": orderPage, "lfirst": linePage}
-		if q, ok := sinceQuery(since); ok {
+		if q := ordersQuery(since, from); q != "" {
 			vars["query"] = q
 		}
 		if after != "" {
@@ -452,7 +539,7 @@ func pullOrders() (int, error) {
 			} `json:"orders"`
 		}
 		if err := run(qOrders, vars, "", &d); err != nil {
-			return total, err
+			return total, false, err
 		}
 		recs := make([]channel.Order, 0, len(d.Orders.Nodes))
 		for i := range d.Orders.Nodes {
@@ -465,9 +552,9 @@ func pullOrders() (int, error) {
 					// This page is neither submitted nor passed: orders.after
 					// still points at it, so the next ask reads it again.
 					hostLog(channel.LevelInfo, "orders.budget_reached", map[string]any{"orders": total})
-					return total, nil
+					return total, true, nil
 				}
-				return total, err
+				return total, false, err
 			}
 			r, reason := mapOrder(o)
 			if reason != "" {
@@ -478,7 +565,7 @@ func pullOrders() (int, error) {
 		}
 		if len(recs) > 0 {
 			if _, err := submit(channel.KindOrder, recs); err != nil {
-				return total, err
+				return total, false, err
 			}
 			total += len(recs)
 		}
@@ -487,28 +574,28 @@ func pullOrders() (int, error) {
 			// The sweep is complete: only now does the window move.
 			if newest != "" && newest != since {
 				if err := cursorSet(ordersSince, []byte(newest)); err != nil {
-					return total, err
+					return total, false, err
 				}
 			}
 			for _, k := range []string{ordersAfter, ordersNewest} {
 				if err := cursorSet(k, nil); err != nil {
-					return total, err
+					return total, false, err
 				}
 			}
-			return total, nil
+			return total, false, nil
 		}
 		if !cursorRe.MatchString(pi.EndCursor) {
-			return total, errors.New("channel sent a page cursor that is not a cursor")
+			return total, false, errors.New("channel sent a page cursor that is not a cursor")
 		}
 		after = pi.EndCursor
 		if err := cursorSet(ordersAfter, []byte(after)); err != nil {
-			return total, err
+			return total, false, err
 		}
 		if newest != "" {
 			if err := cursorSet(ordersNewest, []byte(newest)); err != nil {
-				return total, err
+				return total, false, err
 			}
 		}
 	}
-	return total, nil
+	return total, true, nil
 }

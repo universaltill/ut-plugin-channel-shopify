@@ -8,12 +8,12 @@ import (
 // models the part of the Admin API 2026-10 the adapter uses: only
 // subscriptions created by this app are listed, a second subscription for the
 // same topic and address is a userError ("has already been taken"), and the
-// callback URL of a subscription is only reported for an HTTP endpoint.
+// address (uri) of a subscription may name an endpoint that is not https.
 
 type subscription struct {
 	ID, Topic, URL string
 	Include        []string
-	NoHTTP         bool // another endpoint kind (no callbackUrl)
+	NoHTTP         bool // another endpoint kind (an ARN, not an https address)
 }
 
 // Subscription is one webhook subscription as the tests see it.
@@ -96,17 +96,19 @@ func (s *Shop) opWebhookList(req gqlRequest) obj {
 		if len(want) > 0 && !want[x.Topic] {
 			continue
 		}
-		ep := obj{"__typename": "WebhookEventBridgeEndpoint"}
-		if !x.NoHTTP {
-			ep = obj{"__typename": "WebhookHttpEndpoint", "callbackUrl": x.URL}
+		uri := x.URL
+		if x.NoHTTP {
+			uri = "arn:aws:events:eu-central-1::event-source/aws.partner/shopify.com/1/invented"
 		}
-		nodes = append(nodes, obj{"id": x.ID, "topic": x.Topic, "endpoint": ep})
+		nodes = append(nodes, obj{"id": x.ID, "topic": x.Topic, "uri": uri})
 	}
 	return obj{"webhookSubscriptions": obj{"nodes": nodes}}
 }
 
 type subInput struct {
-	CallbackURL   string   `json:"callbackUrl"`
+	// URI is the 2026-10 input field; callbackUrl is deprecated there, so the
+	// fake does not know it and answers as for a missing address.
+	URI           string   `json:"uri"`
 	Format        string   `json:"format"`
 	IncludeFields []string `json:"includeFields"`
 }
@@ -127,17 +129,17 @@ func (s *Shop) opWebhookCreate(req gqlRequest) obj {
 	if s.refuseInclude && len(in.IncludeFields) > 0 {
 		return obj{key: whUserErr("webhookSubscription.includeFields", "Include fields is invalid")}
 	}
-	if !strings.HasPrefix(in.CallbackURL, "https://") {
-		return obj{key: whUserErr("webhookSubscription.callbackUrl", "Address is invalid")}
+	if !strings.HasPrefix(in.URI, "https://") {
+		return obj{key: whUserErr("webhookSubscription.uri", "Address is invalid")}
 	}
 	for _, x := range s.subs {
-		if x.Topic == topic && x.URL == in.CallbackURL {
-			return obj{key: whUserErr("webhookSubscription.callbackUrl", "Address for this topic has already been taken")}
+		if x.Topic == topic && x.URL == in.URI {
+			return obj{key: whUserErr("webhookSubscription.uri", "Address for this topic has already been taken")}
 		}
 	}
 	s.subSeq++
 	id := gid("WebhookSubscription", 9000+s.subSeq)
-	s.subs = append(s.subs, subscription{ID: id, Topic: topic, URL: in.CallbackURL, Include: in.IncludeFields})
+	s.subs = append(s.subs, subscription{ID: id, Topic: topic, URL: in.URI, Include: in.IncludeFields})
 	return obj{key: obj{"webhookSubscription": obj{"id": id}, "userErrors": []obj{}}}
 }
 
@@ -151,7 +153,7 @@ func (s *Shop) opWebhookUpdate(req gqlRequest) obj {
 	}
 	for i := range s.subs {
 		if s.subs[i].ID == id {
-			s.subs[i].URL, s.subs[i].Include, s.subs[i].NoHTTP = in.CallbackURL, in.IncludeFields, false
+			s.subs[i].URL, s.subs[i].Include, s.subs[i].NoHTTP = in.URI, in.IncludeFields, false
 			return obj{key: obj{"webhookSubscription": obj{"id": id}, "userErrors": []obj{}}}
 		}
 	}

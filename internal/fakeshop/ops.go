@@ -75,10 +75,10 @@ func (s *Shop) dispatch(req gqlRequest) (any, string) {
 	case "ConnectTest":
 		var locs []obj
 		for i := range s.locations {
-			// Shopify's locations(...) defaults to includeInactive: false, so a
-			// deactivated location is not listed at all (the import's
-			// qLocations relies on the same default).
-			if s.locOff[i] {
+			// Shopify's locations(...) defaults to includeInactive: false: a
+			// deactivated location is listed only when the query asks for it
+			// (the import's qLocations relies on the default).
+			if s.locOff[i] && !strings.Contains(req.Query, "includeInactive: true") {
 				continue
 			}
 			id, name := s.locations[i], fmt.Sprintf("Invented location %d", i+1)
@@ -119,7 +119,7 @@ func (s *Shop) dispatch(req gqlRequest) (any, string) {
 		first := s.num(req, "first", 10)
 		var n []obj
 		for i, l := range s.locations {
-			if i < first {
+			if i < first && !s.locOff[i] {
 				n = append(n, obj{"id": l})
 			}
 		}
@@ -128,6 +128,8 @@ func (s *Shop) dispatch(req gqlRequest) (any, string) {
 		return s.opLevels(req), ""
 	case "Orders":
 		return s.opOrders(req)
+	case "OpenOrders":
+		return s.opOpenOrders(req)
 	case "Order":
 		for i := range s.orders {
 			if s.orders[i].ID == s.str(req, "id") {
@@ -349,20 +351,44 @@ func (s *Shop) opLevels(req gqlRequest) obj {
 	return obj{"location": obj{"inventoryLevels": obj{"pageInfo": pi(more, ec), "nodes": nodes}}}
 }
 
-var sinceRe = regexp.MustCompile(`^updated_at:>='(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z)'$`)
+var (
+	sinceRe = regexp.MustCompile(`^updated_at:>='(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z)'(?: created_at:>='(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z)')?$`)
+	// openRe is the one count query the adapter may ask: open orders placed
+	// before a time that are not completely fulfilled.
+	openRe = regexp.MustCompile(`^created_at:<'(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z)' status:open -fulfillment_status:fulfilled$`)
+)
+
+// opOpenOrders answers ordersCount(query, limit): the precision is AT_LEAST
+// when the limit was reached, EXACT below it (enum CountPrecision).
+func (s *Shop) opOpenOrders(req gqlRequest) (any, string) {
+	m := openRe.FindStringSubmatch(s.str(req, "query"))
+	if m == nil {
+		return nil, "INVALID_SEARCH_QUERY"
+	}
+	n, limit := 0, s.num(req, "limit", 10000)
+	for _, o := range s.orders {
+		if o.CreatedAt < m[1] && o.CancelledAt == "" && o.Ful != "FULFILLED" {
+			n++
+		}
+	}
+	if n >= limit {
+		return obj{"ordersCount": obj{"count": limit, "precision": "AT_LEAST"}}, ""
+	}
+	return obj{"ordersCount": obj{"count": n, "precision": "EXACT"}}, ""
+}
 
 func (s *Shop) opOrders(req gqlRequest) (any, string) {
-	since := ""
+	since, created := "", ""
 	if q := s.str(req, "query"); q != "" {
 		m := sinceRe.FindStringSubmatch(q)
 		if m == nil {
 			return nil, "INVALID_SEARCH_QUERY"
 		}
-		since = m[1]
+		since, created = m[1], m[2]
 	}
 	var list []Order
 	for _, o := range s.orders {
-		if o.UpdatedAt >= since {
+		if o.UpdatedAt >= since && o.CreatedAt >= created {
 			list = append(list, o)
 		}
 	}

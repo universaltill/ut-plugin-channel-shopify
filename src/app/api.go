@@ -143,8 +143,31 @@ type queryDef struct {
 	Mutation bool
 }
 
-// lastCost is the throttle bucket Shopify reported with the latest answer.
-var lastCost struct{ Available, Maximum float64 }
+// bucket is Shopify's cost bucket as the latest answer of THIS ask reported it
+// (extensions.cost.throttleStatus), nil before the first answer and after an
+// answer that named none. The next request hands it to the host, which waits
+// for the points instead of sending into a THROTTLED answer (contract section
+// 3.1 "Cost pacing", ut-docs#4914). Reset per ask: an old value would make the
+// host wait for points that came back long ago.
+var bucket *channel.Throttle
+
+// bucketLeft is the points left as last reported, 0 when unknown (for logs).
+func bucketLeft() int {
+	if bucket == nil {
+		return 0
+	}
+	return bucket.Available
+}
+
+// bucketOf turns a throttleStatus into the host's report, rounded down so it
+// never claims points Shopify did not name.
+func bucketOf(maximum, available, restore float64) *channel.Throttle {
+	const top = 1e9
+	if !(maximum >= 1 && maximum <= top) || !(restore >= 1 && restore <= top) || !(available >= 0 && available <= top) {
+		return nil
+	}
+	return &channel.Throttle{Available: int(available), Maximum: int(maximum), RestoreRate: int(restore)}
+}
 
 type gqlEnvelope struct {
 	Data   json.RawMessage `json:"data"`
@@ -158,6 +181,7 @@ type gqlEnvelope struct {
 			Throttle struct {
 				Maximum   float64 `json:"maximumAvailable"`
 				Available float64 `json:"currentlyAvailable"`
+				Restore   float64 `json:"restoreRate"`
 			} `json:"throttleStatus"`
 		} `json:"cost"`
 	} `json:"extensions"`
@@ -179,7 +203,8 @@ func run(q queryDef, vars map[string]any, idemKey string, out any) error {
 	spent.http++
 	spent.host++
 	spent.cost += q.Cost
-	resp, err := channel.HTTP(channel.HTTPRequest{Method: "POST", URL: base + graphqlPath, Headers: h, Body: body, CostHint: q.Cost})
+	resp, err := channel.HTTP(channel.HTTPRequest{Method: "POST", URL: base + graphqlPath, Headers: h, Body: body, CostHint: q.Cost, Throttle: bucket})
+	bucket = nil // spent: only an answer renews it
 	if err != nil {
 		return err
 	}
@@ -190,7 +215,8 @@ func run(q queryDef, vars map[string]any, idemKey string, out any) error {
 	if err := json.Unmarshal(resp.Body, &env); err != nil {
 		return errors.New("channel answered something that is not the documented JSON")
 	}
-	lastCost.Available, lastCost.Maximum = env.Extensions.Cost.Throttle.Available, env.Extensions.Cost.Throttle.Maximum
+	th := env.Extensions.Cost.Throttle
+	bucket = bucketOf(th.Maximum, th.Available, th.Restore)
 	for _, e := range env.Errors {
 		if e.Extensions.Code == "THROTTLED" {
 			return errThrottled

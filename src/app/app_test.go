@@ -121,8 +121,8 @@ func TestConnectTestReportsTheShopAndWritesNothing(t *testing.T) {
 
 // The connect test lists the shop's locations with their gids (contract
 // section 4.1 location_list, ut-docs#5008): the value stock ops carry as
-// payload.location. Shopify leaves a deactivated location out (locations'
-// includeInactive defaults to false), so it is in neither list.
+// payload.location. A deactivated location is asked for (includeInactive) and
+// listed as not active, so the shop reads "switched off" instead of losing it.
 func TestConnectTestAnswersLocationListWithGidsNamesAndActiveFlags(t *testing.T) {
 	e := newEnv(t, fakeshop.Options{Locations: 3})
 	e.shop.SetLocationActive(2, false)
@@ -133,12 +133,13 @@ func TestConnectTestAnswersLocationListWithGidsNamesAndActiveFlags(t *testing.T)
 	ids := e.shop.Locations()
 	want := []channel.Location{
 		{ID: ids[0], Name: "Invented location 1", Active: true},
+		{ID: ids[1], Name: "Invented location 2", Active: false},
 		{ID: ids[2], Name: "Invented location 3", Active: true},
 	}
 	if !reflect.DeepEqual(got.LocationList, want) {
 		t.Fatalf("location_list %+v, want %+v", got.LocationList, want)
 	}
-	if len(got.Locations) != 2 {
+	if len(got.Locations) != 3 {
 		t.Errorf("locations (names) %v", got.Locations)
 	}
 	if raw := string(e.ask(channel.AskConnectTest, struct{}{})); !strings.Contains(raw, `"active":true`) || !strings.Contains(raw, `"location_list":[{"id":"gid://shopify/Location/`) {

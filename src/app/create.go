@@ -77,12 +77,36 @@ type createPayload struct {
 	Tags          json.RawMessage `json:"tags"` // ut-docs#7870: item tags, written as collection membership only
 	Options       []createOption  `json:"options"`
 	Variants      []createVariant `json:"variants"`
+	// Attempts are the ids of earlier create operations of this item that the
+	// cloud sent in the connection's current life (ut-docs#7757 review round 4
+	// M1): a tagged product one of them made is resumed. Absent from an older
+	// cloud: only this operation's own product is resumed.
+	Attempts []string `json:"attempts"`
 }
 
 func (v createVariant) tracked() bool { return v.TrackStock == nil || *v.TrackStock }
 
 // ownTag is the marker tag of an item.
 func ownTag(cloudID string) string { return tagPrefix + strings.ToLower(cloudID) }
+
+// opTag marks the product a create operation made (ut-docs#7757 review round 4
+// M1). It starts with tagPrefix, so every reader of tags skips it like ownTag,
+// and it is no uuid, so tagCloudID ignores it.
+func opTag(opID string) string { return tagPrefix + "op:" + strings.ToLower(opID) }
+
+// resumableBy reports whether a tagged product was made by this operation or
+// by an earlier attempt the cloud names.
+func resumableBy(tags []string, op channel.OutboxOp, p createPayload) bool {
+	if hasTag(tags, opTag(op.ID)) {
+		return true
+	}
+	for _, id := range p.Attempts {
+		if id != "" && hasTag(tags, opTag(id)) {
+			return true
+		}
+	}
+	return false
+}
 
 // tagCloudID reads the cloud id out of a tag ut:<uuid>; "" when it is not one.
 func tagCloudID(tag string) string {
@@ -464,7 +488,7 @@ func listingCreate(op channel.OutboxOp) channel.Ack {
 	}
 	// Resume 2 / link: look before creating.
 	if mine == nil {
-		m, linked, bad := lookupExisting(p, tag)
+		m, linked, bad := lookupExisting(op, p, tag)
 		if bad != nil {
 			return *bad
 		}
@@ -483,10 +507,22 @@ func listingCreate(op channel.OutboxOp) channel.Ack {
 	return finishCreate(op, p, mine)
 }
 
+// linkedAck links a product of ours that this create may not resume (an
+// earlier connection's, or an attempt the cloud does not name): linked true,
+// nothing written.
+func linkedAck(st *productState) *channel.Ack {
+	linked := true
+	a := channel.Ack{ExternalID: st.Variants.Nodes[0].ID, Linked: &linked}
+	if timeRe.MatchString(st.UpdatedAt) {
+		a.ExternalVersion = st.UpdatedAt
+	}
+	return &a
+}
+
 // lookupExisting is steps 4 of the design: our tag, then SKU, then barcode.
 // It returns our own product to resume, or an ack that links a foreign one, or
 // an ack that refuses; all three nil means "nothing found: create".
-func lookupExisting(p createPayload, tag string) (m *ours, link *channel.Ack, bad *channel.Ack) {
+func lookupExisting(op channel.OutboxOp, p createPayload, tag string) (m *ours, link *channel.Ack, bad *channel.Ack) {
 	refuse := func(code string, retry bool) (*ours, *channel.Ack, *channel.Ack) {
 		a := fail(code, retry)
 		return nil, nil, &a
@@ -506,11 +542,12 @@ func lookupExisting(p createPayload, tag string) (m *ours, link *channel.Ack, ba
 			return nil, nil, &a
 		}
 		var tagged []string
-		archived := false
+		archived, resumable := false, false
 		for _, n := range d.Products.Nodes {
 			if okGID(tProduct, n.ID) && hasTag(n.Tags, tag) {
 				tagged = append(tagged, n.ID)
 				archived = archived || n.Status == sArchived
+				resumable = resumableBy(n.Tags, op, p)
 			}
 		}
 		switch {
@@ -524,6 +561,12 @@ func lookupExisting(p createPayload, tag string) (m *ours, link *channel.Ack, ba
 			}
 			if st == nil {
 				return refuse("ambiguous_match", false)
+			}
+			if !resumable {
+				// Ours from an earlier connection (the cloud's listing is gone),
+				// or from an attempt the cloud does not name: the shop's product
+				// now. Linked, nothing written (review round 4 M1).
+				return nil, linkedAck(st), nil
 			}
 			return &ours{productID: tagged[0], variant0: st.Variants.Nodes[0].ID}, nil, nil
 		}
@@ -557,7 +600,20 @@ func lookupExisting(p createPayload, tag string) (m *ours, link *channel.Ack, ba
 		for _, h := range hits {
 			byKey[i][h.ID] = true
 			if h.Product != nil && hasTag(h.Product.Tags, tag) { // our own product, not yet in the tag index
-				return &ours{productID: h.Product.ID, variant0: h.ID}, nil, nil
+				if resumableBy(h.Product.Tags, op, p) {
+					return &ours{productID: h.Product.ID, variant0: h.ID}, nil, nil
+				}
+				// The same rule as the tag search: an earlier connection's
+				// product is linked, not resumed (review round 5).
+				st, err := readProduct(h.Product.ID)
+				if err != nil {
+					a := failFor(err)
+					return nil, nil, &a
+				}
+				if st == nil {
+					return refuse("ambiguous_match", false)
+				}
+				return nil, linkedAck(st), nil
 			}
 		}
 		if a := note(hits); a != nil {
@@ -590,7 +646,10 @@ func lookupExisting(p createPayload, tag string) (m *ours, link *channel.Ack, ba
 		}
 	}
 	for _, h := range distinct {
-		a := channel.Ack{ExternalID: h.ID}
+		// The shop's own product: linked, not made (ut-docs#7757). While the
+		// shop starts from Shopify's stock the cloud holds it until counted.
+		linked := true
+		a := channel.Ack{ExternalID: h.ID, Linked: &linked}
 		if timeRe.MatchString(h.Product.UpdatedAt) {
 			a.ExternalVersion = h.Product.UpdatedAt
 		}
@@ -604,7 +663,7 @@ func createProduct(op channel.OutboxOp, p createPayload, tag string) (*ours, *ch
 	in := map[string]any{
 		kTitle:  strings.TrimSpace(p.Name),
 		kStatus: sDraft,
-		kTags:   []string{tag},
+		kTags:   []string{tag, opTag(op.ID)},
 	}
 	if d := descriptionHTML(strings.ToValidUTF8(p.Description, "")); d != "" {
 		in[kDescriptionHTML] = d
@@ -744,7 +803,8 @@ func finishCreate(op channel.OutboxOp, p createPayload, m *ours) channel.Ack {
 	if fin == nil || !okGID(tVariant, fin.Variants.Nodes[0].ID) {
 		return fail("channel_error", true)
 	}
-	a := channel.Ack{ExternalID: fin.Variants.Nodes[0].ID}
+	made := false // our own product, made now or resumed (ut-docs#7757)
+	a := channel.Ack{ExternalID: fin.Variants.Nodes[0].ID, Linked: &made}
 	if timeRe.MatchString(fin.UpdatedAt) {
 		a.ExternalVersion = fin.UpdatedAt
 	}

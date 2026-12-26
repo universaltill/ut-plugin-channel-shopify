@@ -7,7 +7,7 @@ import "encoding/json"
 // AllQueries lists every operation text, for the pinning tests.
 func AllQueries() []string {
 	var out []string
-	for _, q := range []queryDef{qConnectTest, qProducts, qMoreVariants, qShopCurrency, qLocations, qLevels, qOrders, qOrder, qOrderLines, qContact,
+	for _, q := range []queryDef{qConnectTest, qProducts, qMoreVariants, qShopCurrency, qLocations, qLevels, qOrders, qOpenOrders, qOrder, qOrderLines, qContact,
 		qProductsByID, qWebhookList, qWebhookCreate, qWebhookUpdate, qStockTarget, qInventorySet, qInventoryActivate, qVariantPrice, qVariantPrices, qProductType, qProductImage, qProductCreateMedia, qProductReorderMedia, qMetafieldsSet, qFulfilmentOrders, qFulfillmentCreate, qFindByTag, qFindVariants, qProductVariants, qProductCreate, qVariantsBulkCreate, qProductCollections, qCollectionFind, qCollectionCreate, qCollectionUpdate, qCollectionAddProducts, qCollectionRemoveProducts, qItemLevels,
 		qOrderCancel, qCancelJob, qRefundState, qSuggestedRefund, qRefundCreate} {
 		out = append(out, q.Text)
@@ -31,7 +31,12 @@ const (
 	ImportCostBudget  = importCostBudget
 	MaxTickStockPages = maxTickStockPages
 	MaxProductFetch   = productsPerRead * 6
+	MaxOpenCount      = maxOpenCount
 )
+
+// FirstOrderCost is the most the first order of an ask can cost: the orders
+// page and every extra line page it may need.
+var FirstOrderCost = qOrders.Cost + maxExtraLinePgs*qOrderLines.Cost
 
 // ParseMoney, FormatMoney and RateBP expose the money helpers to tests.
 func ParseMoney(a, c string) (int64, bool) { return parseMoney(a, c) }

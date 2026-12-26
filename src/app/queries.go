@@ -220,7 +220,7 @@ const orderFields = `id name createdAt updatedAt cancelledAt currencyCode taxesI
 
 var (
 	qConnectTest = queryDef{Name: "ConnectTest", Cost: 70, Text: `query ConnectTest { shop { name } ` +
-		`currentAppInstallation { accessScopes { handle } } locations(first: 50) { nodes { id name ` + fLocationActive + ` } } ` +
+		`currentAppInstallation { accessScopes { handle } } locations(first: 50, includeInactive: true) { nodes { id name ` + fLocationActive + ` } } ` +
 		`productsCount { count } ordersCount { count } }`}
 
 	// Cost: productPage (3) x 249 = 747. A product is 178 points plus the category
@@ -244,7 +244,7 @@ var (
 	// never logged or returned). Names are from the Admin API docs; none has run
 	// against a real store (README, "Verify first on the dev store").
 	qWebhookList = queryDef{Name: "WebhookList", Cost: 20, Text: `query WebhookList($first: Int!, $topics: [WebhookSubscriptionTopic!]) { ` +
-		`webhookSubscriptions(first: $first, topics: $topics) { nodes { id topic endpoint { __typename ... on WebhookHttpEndpoint { callbackUrl } } } } }`}
+		`webhookSubscriptions(first: $first, topics: $topics) { nodes { id topic uri } } }`}
 
 	qWebhookCreate = queryDef{Name: "WebhookCreate", Cost: 10, Mutation: true, Text: `mutation WebhookCreate($topic: WebhookSubscriptionTopic!, $sub: WebhookSubscriptionInput!) { ` +
 		`webhookSubscriptionCreate(topic: $topic, webhookSubscription: $sub) { webhookSubscription { id } userErrors { field message } } }`}
@@ -265,6 +265,12 @@ var (
 
 	qOrders = queryDef{Name: "Orders", Cost: 560, Text: `query Orders($first: Int!, $after: String, $query: String, $lfirst: Int!) { ` +
 		`orders(first: $first, after: $after, query: $query, sortKey: UPDATED_AT) { ` + pageInfo + ` nodes { ` + orderFields + ` } } }`}
+
+	// qOpenOrders counts orders, it reads none. QueryRoot.ordersCount takes query
+	// and limit (default 10,000); precision is EXACT or AT_LEAST. Cost is a guess
+	// (README, "Verify first on the dev store").
+	qOpenOrders = queryDef{Name: "OpenOrders", Cost: 10, Text: `query OpenOrders($query: String!, $limit: Int!) { ` +
+		`ordersCount(query: $query, limit: $limit) { count precision } }`}
 
 	qOrder = queryDef{Name: "Order", Cost: 300, Text: `query Order($id: ID!, $lfirst: Int!) { order(id: $id) { ` + orderFields + ` } }`}
 

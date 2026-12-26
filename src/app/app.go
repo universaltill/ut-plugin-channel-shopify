@@ -93,6 +93,9 @@ func oauthCallback(ev channel.Event) (any, error) {
 
 var webhookIDRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$`)
 
+// triggeredRe is X-Shopify-Triggered-At as the host accepts it: UTC, at most 40 bytes.
+var triggeredRe = regexp.MustCompile(`^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?Z$`)
+
 // header reads a header case-insensitively.
 func header(h map[string]string, name string) string {
 	for k, v := range h {
@@ -120,6 +123,9 @@ func webhook(ev channel.Event) (any, error) {
 		return nil, errors.New("not a webhook of this channel")
 	}
 	out := channel.WebhookResult{Account: shop, DedupeID: id, Event: webhookEvent(topic)}
+	if at := header(in.Headers, "X-Shopify-Triggered-At"); out.Event == channel.EventUninstalled && triggeredRe.MatchString(at) {
+		out.OccurredAt = at // the host ignores one older than the shop's last connect
+	}
 	if out.Event == channel.EventOrderChanged {
 		var b struct {
 			ID string `json:"admin_graphql_api_id"`

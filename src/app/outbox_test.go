@@ -19,6 +19,15 @@ func i64(n int64) *int64 { return &n }
 func (e *env) outbox(ops ...channel.OutboxOp) map[string]channel.Ack {
 	e.t.Helper()
 	e.em.Host.Outbox = append(e.em.Host.Outbox, ops...)
+	// A host that lists the optional ack field linked (ut-docs#7757).
+	e.ask(channel.AskOutbox, map[string]any{"ack_fields": []string{"linked"}})
+	return e.em.Host.Acks
+}
+
+// outboxOlderHost asks as a host that lists no optional ack field.
+func (e *env) outboxOlderHost(ops ...channel.OutboxOp) map[string]channel.Ack {
+	e.t.Helper()
+	e.em.Host.Outbox = append(e.em.Host.Outbox, ops...)
 	e.ask(channel.AskOutbox, struct{}{})
 	return e.em.Host.Acks
 }
