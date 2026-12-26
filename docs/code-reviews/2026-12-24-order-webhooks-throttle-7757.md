@@ -22,7 +22,7 @@ Independent review: 2026-12-24, findings H1, H3, M4 and three of the low ones co
 - **Load.** More doorbells mean more single-order reads. Each is bounded by the ask's budget.
 
 ## Tests
-`go test ./...`, `go vet` (native and wasip1), `scripts/validate.sh`. Tested only against the fake shop; the
+`go test ./...`, `go vet` (native and wasip1), `scripts/validate.sh`. At that time tested only against the fake shop (see the development store run below); the
 README rows "Order webhooks" and "Bucket report" are to be checked on the development store.
 Red first: `request 1 reported <nil>, want the bucket of the answer before it`;
 `orders/create: {State:unsupported Code:}, want registered`.
@@ -92,3 +92,41 @@ No code changed in this round, tests only. The full ten-step development store p
   other side; both mutations (`if false` / `if true` in place of `resumableBy`) are killed. The fake shop gained
   `HideFromSearch` to model a lagging index for one existing product.
 - go.mod still pins the SDK to the PR 3152 pseudo-version; it is re-pinned to till main once 3152 merges.
+
+## Sixth review (2026-12-25) and the pin to till main (2026-12-26)
+- The independent reviewer's round 6 looked at head 236db54: tests pass there; the op-tag check on the SKU path was checked
+  by reading; no open finding above Low. The verdict asked for the re-pin and a test run on the new head. It was given in
+  the work session and was not written down here until now.
+- go.mod now pins the SDK to universal-till main (fd6c159, contains #3152). The SDK difference: `report_not_sent` for tills,
+  plugin action types, formatting of `channel.Ack`. Nothing the channel package sends changed.
+- **Independent review of the head with the new pin: pending.** Against 236db54 only go.mod, go.sum, README and this file differ.
+
+## Live cloud (a96bbb4), checked field by field
+`ack_fields: ["linked"]` in the outbox ask; `linked` in the ack (refused beside an error); `attempts` in a create; `since` and
+`count_open` in a tick; `more` and `open_orders {count, more}` from its answer; `occurred_at` in a webhook answer; `throttle` in a
+request; every topic in the register ask, any failure code. All are in that commit. 0.12.0 keeps working on it: it sends no
+`linked` (the cloud takes a create as possibly linked), and no `open_orders`, so a new connection waits for the shop's own choice.
+
+## Development store run (2026-12-26)
+Method: the built wasm in ut-cloud's channel host at a96bbb4, with the host's own pacing and credential injection, against the
+real Admin API 2026-10; webhooks through a temporary tunnel, signatures verified. Outside this repo; no credential in it. Not in the path: the connect in my.,
+the cloud's sync engine and webhook route, a till. Invented data only; the orders, products and subscriptions made for it are deleted.
+
+| Plan step (ut-docs `reference/provider-sandboxes.md`) | Result |
+|---|---|
+| 1 webhooks | Proven, except an uninstall delivery. No buyer data arrived. A ring to a re-read order took about 1 s |
+| 2 costs | Measured: connect test 32, `Orders` 50, `Order` 48, `OpenOrders` 10, `Levels` 31, `FindVariants` 16. All below the hints |
+| 3 open order at connect | The count is proven (3 of 5). The two starting stocks were not run |
+| 5 refunds | Proven to the submitted record: with and without restock, before and after shipping, tax included and excluded, with a discount code |
+| 6 other changes | A cancel is proven. Shopify refuses a cancel after shipping. An order edit needs `write_order_edits` or a person in the admin: not run. Tips and duties: not run |
+| 10 catch-up | Only the paging: 7 orders in two ticks (4, then 3), oldest first |
+| 13 `ordersCount` | Proven: open, partly fulfilled and on hold count; fulfilled and cancelled do not |
+| 15 link by SKU | `linked: true`, the product and its quantity untouched. The hold in the engine was not run |
+| 20 lost create answer | With the cursor lost, the same operation found its product by SKU (the tag was not searchable yet) and answered `linked: false`; another operation answered `linked: true`; one naming the first answered `linked: false`. No second product |
+| 4, 7, 8, 9, 11, 12, 14, 16 to 19 | Not run |
+
+The real order intake stored two later orders and none of the three sent to it from before the connect.
+A host that does not list `linked` got acks without it.
+
+Left for a later change: lower the two order cost hints and raise the page size, now that the costs are known. Until then a
+fetch of more than five orders leaves the rest to the tick.
